@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="88" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="4"/>
+  <!-- Pure vector geometric Traditional Chinese character 華 (font-independent) -->
+  <g fill="none" stroke="#ffffff" stroke-width="23" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Top grass radical 艹 -->
+    <path d="M132 114 H380"/>
+    <path d="M196 76 V142"/>
+    <path d="M316 76 V142"/>
+    <!-- Middle & lower horizontal bars -->
+    <path d="M150 168 H362"/>
+    <path d="M110 222 H402"/>
+    <path d="M150 276 H362"/>
+    <path d="M126 330 H386"/>
+    <!-- Side verticals across middle -->
+    <path d="M174 176 V270"/>
+    <path d="M338 176 V270"/>
+    <!-- Central vertical spine -->
+    <path d="M256 168 V378"/>
+  </g>
+  <rect x="136" y="408" width="240" height="14" rx="7" fill="url(#accent)"/>
+  <text x="256" y="458" text-anchor="middle" fill="#cbd5e1" font-family="DejaVu Sans, Arial, Helvetica, sans-serif" font-size="30" font-weight="700" letter-spacing="6">TOCFL 1</text>
+</svg>

@@ -1,0 +1,31 @@
+{
+  "name": "時代華語 1 — Học Từ Vựng Tiếng Trung Phồn Thể",
+  "short_name": "時代華語 1",
+  "description": "Ứng dụng học 798 từ vựng Tiếng Trung Phồn thể (時代華語 1) với 7 chế độ luyện tập và đồng bộ đám mây đa thiết bị.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
