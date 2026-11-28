@@ -84,11 +84,16 @@
 
         <!-- Multi-select Lesson Picker -->
         <div class="lesson-picker-wrap" id="lessonPickerWrap">
-          <button class="lesson-picker-btn" type="button" onclick="toggleLessonPopover(event)">
+          <button class="lesson-picker-btn" type="button" aria-haspopup="dialog" aria-expanded="false" id="lessonPickerBtn" onclick="toggleLessonPopover(event)">
             <span id="lessonPickerSummary">📖 Chọn bài học (17/17 bài)</span>
             <span>▾</span>
           </button>
-          <div class="lesson-popover" id="lessonPopover" onclick="event.stopPropagation()">
+          <div class="lesson-popover-backdrop" id="lessonPopoverBackdrop" onclick="closeLessonPopover()"></div>
+          <div class="lesson-popover" id="lessonPopover" role="dialog" aria-label="Chọn bài học" onclick="event.stopPropagation()">
+            <div class="lesson-sheet-header">
+              <strong>📖 Chọn bài học</strong>
+              <button class="modal-close-btn" type="button" onclick="closeLessonPopover()" aria-label="Đóng">✕</button>
+            </div>
             <div class="lesson-pop-actions">
               <button class="btn btn-sm btn-primary" type="button" onclick="selectAllLessons()">✅ Chọn tất cả</button>
               <button class="btn btn-sm" type="button" onclick="clearAllLessons()">⬜ Bỏ chọn</button>

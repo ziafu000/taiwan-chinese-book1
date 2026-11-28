@@ -199,3 +199,14 @@ test("Typing Mode auto-green on the last remaining word keeps feedback visible u
   const wsHtmlAfterNext = elements.get("workspace").innerHTML;
   assert.ok(wsHtmlAfterNext.includes("Không còn từ nào"));
 });
+
+test("mobile UX contract: lesson bottom sheet, 16px inputs and scroll lock exist", () => {
+  const fs = require("node:fs");
+  const css = fs.readFileSync(require("node:path").join(__dirname, "..", "styles.css"), "utf8");
+  const html = fs.readFileSync(require("node:path").join(__dirname, "..", "index.html"), "utf8");
+  assert.match(html, /id="lessonPopoverBackdrop"/);
+  assert.match(css, /max-height: 78dvh/);
+  assert.match(css, /safe-area-inset-bottom/);
+  assert.match(css, /body\.scroll-locked/);
+  assert.match(css, /@media \(max-width: 640px\)[\s\S]*input,\s*select,[\s\S]*font-size: 16px/);
+});

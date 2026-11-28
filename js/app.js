@@ -253,6 +253,7 @@ function openSyncModal() {
 
   syncModalOpen = true;
   backdrop.classList.add("open");
+  document.body.classList.add("scroll-locked");
   setTimeout(() => pinInput.focus(), 30);
 }
 
@@ -260,6 +261,10 @@ function closeSyncModal() {
   const backdrop = document.getElementById("syncModalBackdrop");
   if (backdrop) backdrop.classList.remove("open");
   syncModalOpen = false;
+  const lp = document.getElementById("lessonPopover");
+  if (!(lp && lp.classList.contains("open") && isMobileViewport())) {
+    document.body.classList.remove("scroll-locked");
+  }
 }
 
 function onSyncBackdropClick(e) {
@@ -361,17 +366,66 @@ function updatePinyinToggleUI() {
 }
 
 // Multi-select Lesson Checklist Logic
+function isMobileViewport() {
+  return window.matchMedia("(max-width: 640px)").matches;
+}
+
+function clampLessonPopover() {
+  const pop = document.getElementById("lessonPopover");
+  if (!pop) return;
+  pop.style.transform = "";
+  if (isMobileViewport() || !pop.classList.contains("open")) return;
+  const r = pop.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  let dx = 0;
+  if (r.left < 8) dx = 8 - r.left;
+  else if (r.right > vw - 8) dx = vw - 8 - r.right;
+  if (dx) pop.style.transform = `translateX(${Math.round(dx)}px)`;
+}
+
+function openLessonPopover() {
+  const pop = document.getElementById("lessonPopover");
+  const bd = document.getElementById("lessonPopoverBackdrop");
+  const btn = document.getElementById("lessonPickerBtn");
+  if (!pop) return;
+  pop.classList.add("open");
+  if (bd) bd.classList.add("open");
+  if (btn) btn.setAttribute("aria-expanded", "true");
+  document.body.classList.toggle("scroll-locked", isMobileViewport());
+  clampLessonPopover();
+}
+
+function closeLessonPopover() {
+  const pop = document.getElementById("lessonPopover");
+  const bd = document.getElementById("lessonPopoverBackdrop");
+  const btn = document.getElementById("lessonPickerBtn");
+  if (pop) { pop.classList.remove("open"); pop.style.transform = ""; }
+  if (bd) bd.classList.remove("open");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+  if (!syncModalOpen) document.body.classList.remove("scroll-locked");
+}
+
 function toggleLessonPopover(e) {
   e.stopPropagation();
   const pop = document.getElementById("lessonPopover");
-  if (pop) pop.classList.toggle("open");
+  if (!pop) return;
+  if (pop.classList.contains("open")) closeLessonPopover();
+  else openLessonPopover();
 }
 
 document.addEventListener("click", (e) => {
   const wrap = document.getElementById("lessonPickerWrap");
   const pop = document.getElementById("lessonPopover");
-  if (wrap && pop && !wrap.contains(e.target)) {
-    pop.classList.remove("open");
+  if (wrap && pop && pop.classList.contains("open") && !wrap.contains(e.target)) {
+    closeLessonPopover();
+  }
+});
+
+if (typeof window.addEventListener === "function") window.addEventListener("resize", () => {
+  const pop = document.getElementById("lessonPopover");
+  if (pop && pop.classList.contains("open")) {
+    document.body.classList.toggle("scroll-locked", isMobileViewport());
+    clampLessonPopover();
   }
 });
 
@@ -1561,6 +1615,11 @@ function resetAllProgress() {
 
 // Keyboard shortcuts for Flashcard mode & Modal Escape
 document.addEventListener("keydown", e => {
+  const lessonPop = document.getElementById("lessonPopover");
+  if (e.key === "Escape" && lessonPop && lessonPop.classList.contains("open")) {
+    closeLessonPopover();
+    return;
+  }
   if (syncModalOpen) {
     if (e.key === "Escape") closeSyncModal();
     return;
