@@ -9,13 +9,14 @@ const vm = require("node:vm");
 const codeGsPath = path.resolve(__dirname, "../apps-script/Code.gs");
 const codeGsSource = fs.readFileSync(codeGsPath, "utf8");
 
-function createMockGasEnv({ syncPin = "TESTPIN123" } = {}) {
+function createMockGasEnv({ syncPin = "TESTPIN123", initialSheets = null } = {}) {
   let currentSyncPin = syncPin;
   const sheets = new Map();
   let lockAcquiredCount = 0;
   let lockReleasedCount = 0;
   let setValuesCallCount = 0;
   let setValueSingleCallCount = 0;
+  let deleteColumnCallCount = 0;
 
   function makeSheet(name, initialGrid = [], protectedFlag = false) {
     const grid = initialGrid.map(row => [...row]);
@@ -46,6 +47,32 @@ function createMockGasEnv({ syncPin = "TESTPIN123" } = {}) {
         }
         return 0;
       },
+      getLastColumn() {
+        let maxCol = 0;
+        for (let r = 0; r < grid.length; r++) {
+          for (let c = grid[r].length - 1; c >= maxCol; c--) {
+            if (grid[r][c] !== "" && grid[r][c] !== null && grid[r][c] !== undefined) {
+              maxCol = c + 1;
+              break;
+            }
+          }
+        }
+        return maxCol;
+      },
+      deleteColumn(colPosition) {
+        if (protectedFlag) throw new Error(`Protected sheet ${name} was mutated!`);
+        if (!Number.isInteger(colPosition) || colPosition < 1) {
+          throw new Error(`Invalid column position: ${colPosition}`);
+        }
+        mutated = true;
+        deleteColumnCallCount++;
+        const idx = colPosition - 1;
+        for (let r = 0; r < grid.length; r++) {
+          if (grid[r].length > idx) {
+            grid[r].splice(idx, 1);
+          }
+        }
+      },
       setFrozenRows(n) {
         if (protectedFlag) throw new Error(`Protected sheet ${name} was mutated!`);
         mutated = true;
@@ -59,6 +86,9 @@ function createMockGasEnv({ syncPin = "TESTPIN123" } = {}) {
       getRange(rowOrA1, col, numRows, numCols) {
         if (typeof rowOrA1 === "string") {
           return { _a1: rowOrA1, _sheet: name };
+        }
+        if (numRows < 1 || numCols < 1) {
+          throw new Error(`Invalid range size: ${numRows}x${numCols}`);
         }
         const startR = rowOrA1 - 1;
         const startC = col - 1;
@@ -112,6 +142,12 @@ function createMockGasEnv({ syncPin = "TESTPIN123" } = {}) {
   // Pre-seed the two protected user tabs that must NEVER be touched
   sheets.set("Sheet1", makeSheet("Sheet1", [["Original", "Data"]], true));
   sheets.set("tổng hợp", makeSheet("tổng hợp", [["Tổng hợp", "Gốc"]], true));
+
+  if (initialSheets && typeof initialSheets === "object") {
+    for (const [sheetName, grid] of Object.entries(initialSheets)) {
+      sheets.set(sheetName, makeSheet(sheetName, grid, false));
+    }
+  }
 
   const ss = {
     getSheetByName(name) {
@@ -193,11 +229,13 @@ function createMockGasEnv({ syncPin = "TESTPIN123" } = {}) {
       lockAcquiredCount,
       lockReleasedCount,
       setValuesCallCount,
-      setValueSingleCallCount
+      setValueSingleCallCount,
+      deleteColumnCallCount
     }),
     resetCounts: () => {
       setValuesCallCount = 0;
       setValueSingleCallCount = 0;
+      deleteColumnCallCount = 0;
     }
   };
 }
@@ -247,25 +285,29 @@ test("Code.gs seedInitial, pull, batch patch, and replaceAll work cleanly withou
   assert.deepEqual(seedRes.untouchedSheets, ["Sheet1", "tổng hợp"]);
 
   const progressSheet = sheets.get("sync_progress");
+  assert.deepEqual(progressSheet._grid[0], ["id", "trad", "pinyin", "meaning", "lesson", "status", "updated_at"]);
+  assert.equal(progressSheet._grid[1].length, 7);
+  assert.equal(progressSheet._grid[1][2], "líng");
+  assert.equal(progressSheet._grid[1][5], "green");
   assert.equal(progressSheet._getFrozenRows(), 1);
   assert.deepEqual(progressSheet._getCfRules(), [
     {
-      formula: '=$G2="green"',
+      formula: '=$F2="green"',
       bg: "#dcfce7",
       fg: "#15803d",
-      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+      ranges: [{ _a1: "A2:G1000", _sheet: "sync_progress" }]
     },
     {
-      formula: '=$G2="red"',
+      formula: '=$F2="red"',
       bg: "#fee2e2",
       fg: "#b91c1c",
-      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+      ranges: [{ _a1: "A2:G1000", _sheet: "sync_progress" }]
     },
     {
-      formula: '=$G2="white"',
+      formula: '=$F2="white"',
       bg: "#f8fafc",
       fg: "#334155",
-      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+      ranges: [{ _a1: "A2:G1000", _sheet: "sync_progress" }]
     }
   ]);
 
@@ -298,12 +340,15 @@ test("Code.gs seedInitial, pull, batch patch, and replaceAll work cleanly withou
 
   const patchStats = getStats();
   assert.equal(patchStats.setValueSingleCallCount, 0, "Must never call single-cell setValue()");
-  assert.equal(patchStats.setValuesCallCount, 2, "Expected exactly 2 batch setValues calls (sync_progress G:H + sync_meta)");
+  assert.equal(patchStats.setValuesCallCount, 2, "Expected exactly 2 batch setValues calls (sync_progress F:G + sync_meta)");
 
-  // Verify metadata columns A..F stayed intact
+  // Verify metadata columns A..E stayed intact and status/updated_at updated in F:G
   assert.equal(progressSheet._grid[2][1], "一");
-  assert.equal(progressSheet._grid[2][6], "green");
-  assert.equal(progressSheet._grid[3][6], "red");
+  assert.equal(progressSheet._grid[2][2], "yī");
+  assert.equal(progressSheet._grid[2][5], "green");
+  assert.equal(progressSheet._grid[3][5], "red");
+  assert.equal(typeof progressSheet._grid[2][6], "string");
+  assert.ok(progressSheet._grid[2][6].length > 0);
 
   // 4. replaceAll
   const replaceRes = JSON.parse(sandbox.doPost({
@@ -466,7 +511,7 @@ test("Code.gs rejects prototype-inherited status names and array prefs across al
   assert.deepEqual(replaceRes.counts, { green: 1, red: 1, white: 1 });
 
   // Inject a corrupted status into sheet directly to test readProgressMap_
-  sheets.get("sync_progress")._grid[3][6] = "toString";
+  sheets.get("sync_progress")._grid[3][5] = "toString";
   const pullRes = JSON.parse(sandbox.doGet({
     parameter: { action: "pull", token: "PIN99" }
   }).getContent());
@@ -511,22 +556,22 @@ test("setupSyncSheets re-applies full-row conditional formatting on existing syn
   // Full-row rules are re-applied cleanly
   assert.deepEqual(progressSheet._getCfRules(), [
     {
-      formula: '=$G2="green"',
+      formula: '=$F2="green"',
       bg: "#dcfce7",
       fg: "#15803d",
-      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+      ranges: [{ _a1: "A2:G1000", _sheet: "sync_progress" }]
     },
     {
-      formula: '=$G2="red"',
+      formula: '=$F2="red"',
       bg: "#fee2e2",
       fg: "#b91c1c",
-      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+      ranges: [{ _a1: "A2:G1000", _sheet: "sync_progress" }]
     },
     {
-      formula: '=$G2="white"',
+      formula: '=$F2="white"',
       bg: "#f8fafc",
       fg: "#334155",
-      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+      ranges: [{ _a1: "A2:G1000", _sheet: "sync_progress" }]
     }
   ]);
 
@@ -534,6 +579,7 @@ test("setupSyncSheets re-applies full-row conditional formatting on existing syn
   assert.deepEqual(progressSheet._grid, snapshotBefore);
   assert.equal(getStats().setValuesCallCount, 0);
   assert.equal(getStats().setValueSingleCallCount, 0);
+  assert.equal(getStats().deleteColumnCallCount, 0);
   assert.equal(sheets.get("Sheet1")._getMutated(), false);
   assert.equal(sheets.get("tổng hợp")._getMutated(), false);
   assert.deepEqual(sheets.get("Sheet1")._grid, [["Original", "Data"]]);
@@ -601,12 +647,16 @@ function evaluateSheetConditionalFormatting(grid, rules) {
   };
 }
 
-test("full-row conditional formatting colors columns A..H by $G status and handles fresh, oversized (>1000 rows), and repeated setupSyncSheets calls", () => {
+test("full-row conditional formatting colors columns A..G by $F status and handles fresh, oversized (>1000 rows), and repeated setupSyncSheets calls", () => {
   // 1. Fresh workbook: setupSyncSheets creates sync_progress & sync_meta with exactly 3 non-duplicated rules
   const freshEnv = createMockGasEnv({ syncPin: "PIN2026" });
   const freshRes = freshEnv.sandbox.setupSyncSheets();
   assert.equal(freshRes.ok, true);
   assert.equal(freshEnv.sheets.get("sync_progress")._getCfRules().length, 3);
+  assert.deepEqual(
+    freshEnv.sheets.get("sync_progress")._grid[0],
+    ["id", "trad", "pinyin", "meaning", "lesson", "status", "updated_at"]
+  );
   assert.equal(freshEnv.sheets.get("Sheet1")._getMutated(), false);
   assert.equal(freshEnv.sheets.get("tổng hợp")._getMutated(), false);
 
@@ -618,7 +668,6 @@ test("full-row conditional formatting colors columns A..H by $G status and handl
     bigRows.push({
       id: i,
       trad: `字${i}`,
-      simp: `字${i}`,
       pinyin: `zì${i}`,
       meaning: `word ${i}`,
       lesson: "L1",
@@ -648,12 +697,13 @@ test("full-row conditional formatting colors columns A..H by $G status and handl
   const rules = progressSheet._getCfRules();
   assert.equal(rules.length, 3);
   for (const r of rules) {
-    assert.deepEqual(r.ranges, [{ _a1: "A2:H1051", _sheet: "sync_progress" }]);
+    assert.deepEqual(r.ranges, [{ _a1: "A2:G1051", _sheet: "sync_progress" }]);
   }
 
   // Zero cell writes and identical data across all tabs
   assert.equal(bigEnv.getStats().setValuesCallCount, 0);
   assert.equal(bigEnv.getStats().setValueSingleCallCount, 0);
+  assert.equal(bigEnv.getStats().deleteColumnCallCount, 0);
   assert.deepEqual(progressSheet._grid, progressSnapshot);
   assert.deepEqual(metaSheet._grid, metaSnapshot);
   assert.equal(bigEnv.sheets.get("Sheet1")._getMutated(), false);
@@ -662,10 +712,10 @@ test("full-row conditional formatting colors columns A..H by $G status and handl
   // Independent Google Sheets conditional formatting evaluation oracle
   const styleAt = evaluateSheetConditionalFormatting(progressSheet._grid, rules);
   // Header row 1 must not be colored
-  for (let col = 1; col <= 8; col++) {
+  for (let col = 1; col <= 7; col++) {
     assert.equal(styleAt(1, col), null, `Header col ${col} should stay uncolored`);
   }
-  // Row 2 (green), Row 3 (red), Row 4 (white), and Row 1051 (white) must color ALL columns A..H, not column I
+  // Row 2 (green), Row 3 (red), Row 4 (white), and Row 1051 (white) must color ALL columns A..G, not column H
   const expectedByRow = [
     [2, { bg: "#dcfce7", fg: "#15803d" }],
     [3, { bg: "#fee2e2", fg: "#b91c1c" }],
@@ -673,12 +723,226 @@ test("full-row conditional formatting colors columns A..H by $G status and handl
     [1051, { bg: "#f8fafc", fg: "#334155" }]
   ];
   for (const [rowNum, expectedStyle] of expectedByRow) {
-    for (let col = 1; col <= 8; col++) {
+    for (let col = 1; col <= 7; col++) {
       assert.deepEqual(styleAt(rowNum, col), expectedStyle, `Row ${rowNum} col ${col} mismatch`);
     }
-    assert.equal(styleAt(rowNum, 9), null, `Row ${rowNum} col I must stay uncolored`);
+    assert.equal(styleAt(rowNum, 8), null, `Row ${rowNum} col H must stay uncolored`);
   }
   // Row 1052 (outside range / blank) must stay uncolored
   assert.equal(styleAt(1052, 1), null);
-  assert.equal(styleAt(1052, 7), null);
+  assert.equal(styleAt(1052, 6), null);
+});
+
+test("migrateLegacySimpColumn_ drops legacy simp column (C) via setupSyncSheets, preserves all progress, is idempotent, and never touches Sheet1 or tổng hợp", () => {
+  const legacyProgressGrid = [
+    ["id", "trad", "simp", "pinyin", "meaning", "lesson", "status", "updated_at"],
+    [1, "學習", "学习", "xuéxí", "học tập", "第一課", "green", "2026-01-10T01:00:00.000Z"],
+    [2, "繁體", "繁体", "fántǐ", "phồn thể", "第一課", "red", "2026-01-10T02:00:00.000Z"],
+    [3, "華語", "华语", "huáyǔ", "Hoa ngữ", "第二課", "white", "2026-01-10T03:00:00.000Z"]
+  ];
+  const legacyMetaGrid = [
+    ["key", "value"],
+    ["revision", "5"],
+    ["updatedAt", "2026-01-10T03:00:00.000Z"],
+    ["prefs_json", JSON.stringify({ showPinyin: true, selectedLessons: ["第一課"] })]
+  ];
+
+  const { sandbox, sheets, getStats, resetCounts } = createMockGasEnv({
+    syncPin: "PIN2026",
+    initialSheets: {
+      sync_progress: legacyProgressGrid,
+      sync_meta: legacyMetaGrid
+    }
+  });
+
+  const progressSheet = sheets.get("sync_progress");
+  // Simulate legacy 8-column A2:H / $G2 conditional formatting before migration
+  progressSheet.setConditionalFormatRules([
+    { formula: '=$G2="green"', bg: "#dcfce7", fg: "#15803d", ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }] }
+  ]);
+  resetCounts();
+
+  // 1. Run setupSyncSheets() -> should delete col C (simp) and apply A2:G / $F2 rules
+  const setupRes = sandbox.setupSyncSheets();
+  assert.equal(setupRes.ok, true);
+  assert.equal(getStats().deleteColumnCallCount, 1);
+
+  assert.deepEqual(progressSheet._grid, [
+    ["id", "trad", "pinyin", "meaning", "lesson", "status", "updated_at"],
+    [1, "學習", "xuéxí", "học tập", "第一課", "green", "2026-01-10T01:00:00.000Z"],
+    [2, "繁體", "fántǐ", "phồn thể", "第一課", "red", "2026-01-10T02:00:00.000Z"],
+    [3, "華語", "huáyǔ", "Hoa ngữ", "第二課", "white", "2026-01-10T03:00:00.000Z"]
+  ]);
+
+  const rules = progressSheet._getCfRules();
+  assert.deepEqual(rules, [
+    {
+      formula: '=$F2="green"',
+      bg: "#dcfce7",
+      fg: "#15803d",
+      ranges: [{ _a1: "A2:G1000", _sheet: "sync_progress" }]
+    },
+    {
+      formula: '=$F2="red"',
+      bg: "#fee2e2",
+      fg: "#b91c1c",
+      ranges: [{ _a1: "A2:G1000", _sheet: "sync_progress" }]
+    },
+    {
+      formula: '=$F2="white"',
+      bg: "#f8fafc",
+      fg: "#334155",
+      ranges: [{ _a1: "A2:G1000", _sheet: "sync_progress" }]
+    }
+  ]);
+
+  const styleAt = evaluateSheetConditionalFormatting(progressSheet._grid, rules);
+  for (let col = 1; col <= 7; col++) {
+    assert.deepEqual(styleAt(2, col), { bg: "#dcfce7", fg: "#15803d" });
+    assert.deepEqual(styleAt(3, col), { bg: "#fee2e2", fg: "#b91c1c" });
+    assert.deepEqual(styleAt(4, col), { bg: "#f8fafc", fg: "#334155" });
+  }
+  assert.equal(styleAt(2, 8), null);
+
+  // 2. Second setupSyncSheets() call must be completely idempotent (0 deleteColumn calls)
+  const migratedSnapshot = progressSheet._grid.map(row => [...row]);
+  resetCounts();
+  const secondSetupRes = sandbox.setupSyncSheets();
+  assert.equal(secondSetupRes.ok, true);
+  assert.equal(getStats().deleteColumnCallCount, 0);
+  assert.equal(getStats().setValuesCallCount, 0);
+  assert.deepEqual(progressSheet._grid, migratedSnapshot);
+
+  // 3. doGet pull returns all preserved progress and counts intact
+  resetCounts();
+  const pullRes = JSON.parse(sandbox.doGet({
+    parameter: { action: "pull", token: "PIN2026" }
+  }).getContent());
+  assert.equal(pullRes.ok, true);
+  assert.equal(pullRes.revision, 5);
+  assert.deepEqual(pullRes.progress, { "1": "green", "2": "red", "3": "white" });
+  assert.deepEqual(pullRes.counts, { green: 1, red: 1, white: 1 });
+  assert.deepEqual(pullRes.prefs, { showPinyin: true, selectedLessons: ["第一課"] });
+  assert.equal(getStats().deleteColumnCallCount, 0);
+
+  // 4. doPost patch updates status at column F (index 5) and updated_at at column G (index 6)
+  resetCounts();
+  const patchRes = JSON.parse(sandbox.doPost({
+    postData: {
+      contents: JSON.stringify({
+        action: "patch",
+        token: "PIN2026",
+        changes: { "2": "green" }
+      })
+    }
+  }).getContent());
+  assert.equal(patchRes.ok, true);
+  assert.equal(patchRes.revision, 6);
+  assert.equal(patchRes.updatedCount, 1);
+  assert.equal(getStats().deleteColumnCallCount, 0);
+  assert.equal(progressSheet._grid[2][1], "繁體");
+  assert.equal(progressSheet._grid[2][2], "fántǐ");
+  assert.equal(progressSheet._grid[2][5], "green");
+  assert.notEqual(progressSheet._grid[2][6], "2026-01-10T02:00:00.000Z");
+  // Unchanged row keeps original timestamp and status
+  assert.equal(progressSheet._grid[1][5], "green");
+  assert.equal(progressSheet._grid[1][6], "2026-01-10T01:00:00.000Z");
+
+  // 5. Protected user tabs never touched
+  assert.equal(sheets.get("Sheet1")._getMutated(), false);
+  assert.equal(sheets.get("tổng hợp")._getMutated(), false);
+  assert.deepEqual(sheets.get("Sheet1")._grid, [["Original", "Data"]]);
+  assert.deepEqual(sheets.get("tổng hợp")._grid, [["Tổng hợp", "Gốc"]]);
+});
+
+test("doGet and doPost auto-migrate legacy 8-column sync_progress on first request and handle empty sheets safely", () => {
+  // A. Direct doGet on legacy 8-column sheet
+  const getEnv = createMockGasEnv({
+    syncPin: "PIN2026",
+    initialSheets: {
+      sync_progress: [
+        ["id", "trad", "simp", "pinyin", "meaning", "lesson", "status", "updated_at"],
+        [10, "臺灣", "台湾", "Táiwān", "Đài Loan", "第一課", "green", "2026-02-01T00:00:00.000Z"],
+        [11, "老師", "老师", "lǎoshī", "giáo viên", "第一課", "red", "2026-02-01T00:00:00.000Z"]
+      ],
+      sync_meta: [
+        ["key", "value"],
+        ["revision", "2"],
+        ["updatedAt", "2026-02-01T00:00:00.000Z"],
+        ["prefs_json", "{}"]
+      ]
+    }
+  });
+  const pull1 = JSON.parse(getEnv.sandbox.doGet({
+    parameter: { action: "pull", token: "PIN2026" }
+  }).getContent());
+  assert.equal(pull1.ok, true);
+  assert.deepEqual(pull1.progress, { "10": "green", "11": "red" });
+  assert.deepEqual(pull1.counts, { green: 1, red: 1, white: 0 });
+  assert.equal(getEnv.getStats().deleteColumnCallCount, 1);
+  assert.equal(getEnv.getStats().lockAcquiredCount, 1);
+  assert.equal(getEnv.getStats().lockReleasedCount, 1);
+  assert.deepEqual(getEnv.sheets.get("sync_progress")._grid[0], ["id", "trad", "pinyin", "meaning", "lesson", "status", "updated_at"]);
+  assert.equal(getEnv.sheets.get("sync_progress")._getCfRules()[0].formula, '=$F2="green"');
+  assert.deepEqual(getEnv.sheets.get("sync_progress")._getCfRules()[0].ranges, [{ _a1: "A2:G1000", _sheet: "sync_progress" }]);
+
+  // Second doGet is a no-op for migration (no lock or column deletion)
+  getEnv.resetCounts();
+  const pull2 = JSON.parse(getEnv.sandbox.doGet({
+    parameter: { action: "pull", token: "PIN2026" }
+  }).getContent());
+  assert.equal(pull2.ok, true);
+  assert.equal(getEnv.getStats().deleteColumnCallCount, 0);
+  assert.equal(getEnv.getStats().lockAcquiredCount, 1);
+  assert.equal(getEnv.getStats().lockReleasedCount, 1);
+  assert.equal(getEnv.sheets.get("Sheet1")._getMutated(), false);
+  assert.equal(getEnv.sheets.get("tổng hợp")._getMutated(), false);
+
+  // B. Direct doPost patch on legacy 8-column sheet (reuses doPost's single ScriptLock)
+  const postEnv = createMockGasEnv({
+    syncPin: "PIN2026",
+    initialSheets: {
+      sync_progress: [
+        ["id", "trad", "simp", "pinyin", "meaning", "lesson", "status", "updated_at"],
+        [10, "臺灣", "台湾", "Táiwān", "Đài Loan", "第一課", "white", "2026-02-01T00:00:00.000Z"]
+      ],
+      sync_meta: [
+        ["key", "value"],
+        ["revision", "2"],
+        ["updatedAt", "2026-02-01T00:00:00.000Z"],
+        ["prefs_json", "{}"]
+      ]
+    }
+  });
+  const patchRes = JSON.parse(postEnv.sandbox.doPost({
+    postData: {
+      contents: JSON.stringify({
+        action: "patch",
+        token: "PIN2026",
+        changes: { "10": "green" }
+      })
+    }
+  }).getContent());
+  assert.equal(patchRes.ok, true);
+  assert.equal(patchRes.updatedCount, 1);
+  assert.equal(postEnv.getStats().deleteColumnCallCount, 1);
+  assert.equal(postEnv.getStats().lockAcquiredCount, 1);
+  assert.equal(postEnv.getStats().lockReleasedCount, 1);
+  assert.equal(postEnv.sheets.get("sync_progress")._grid[1][2], "Táiwān");
+  assert.equal(postEnv.sheets.get("sync_progress")._grid[1][5], "green");
+  assert.equal(postEnv.sheets.get("Sheet1")._getMutated(), false);
+  assert.equal(postEnv.sheets.get("tổng hợp")._getMutated(), false);
+
+  // C. Empty existing sync_progress sheet does not throw
+  const emptyEnv = createMockGasEnv({
+    syncPin: "PIN2026",
+    initialSheets: { sync_progress: [] }
+  });
+  assert.equal(emptyEnv.sandbox.setupSyncSheets().ok, true);
+  const emptyPull = JSON.parse(emptyEnv.sandbox.doGet({
+    parameter: { action: "pull", token: "PIN2026" }
+  }).getContent());
+  assert.equal(emptyPull.ok, true);
+  assert.deepEqual(emptyPull.progress, {});
+  assert.equal(emptyEnv.getStats().deleteColumnCallCount, 0);
 });

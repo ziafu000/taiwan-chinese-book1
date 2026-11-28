@@ -13,13 +13,21 @@
 const SPREADSHEET_ID = '1SfqEYyOOkPfxHsD3fYb5qnNR-Da7D5wPFJ3t-fqnzcg';
 const SYNC_PROGRESS_SHEET = 'sync_progress';
 const SYNC_META_SHEET = 'sync_meta';
-const PROGRESS_HEADERS = ['id', 'trad', 'simp', 'pinyin', 'meaning', 'lesson', 'status', 'updated_at'];
+const PROGRESS_HEADERS = ['id', 'trad', 'pinyin', 'meaning', 'lesson', 'status', 'updated_at'];
+const ID_COL_INDEX = 0;         // 1-based col 1 (A)
+const STATUS_COL_INDEX = 5;     // 1-based col 6 (F)
+const UPDATED_AT_COL_INDEX = 6; // 1-based col 7 (G)
+const STATUS_COL_NUM = STATUS_COL_INDEX + 1;
+const LEGACY_SIMP_COL_INDEX = 2;   // Legacy 8-column schema col 3 (C)
+const LEGACY_SIMP_COL_NUM = LEGACY_SIMP_COL_INDEX + 1;
+const LEGACY_STATUS_COL_INDEX = 6; // Legacy 8-column schema col 7 (G)
 const META_HEADERS = ['key', 'value'];
 const VALID_STATUSES = { green: true, red: true, white: true };
 
 /**
  * Parameterless helper you can run from the Apps Script Editor
- * to create/verify `sync_progress` and `sync_meta` and re-apply
+ * to create/verify `sync_progress` and `sync_meta`, migrate a legacy
+ * 8-column `sync_progress` sheet (dropping `simp`), and re-apply
  * full-row conditional formatting without touching other tabs.
  */
 function setupSyncSheets() {
@@ -76,7 +84,7 @@ function doGet(e) {
  * POST text/plain;charset=utf-8 JSON body:
  * - { action: 'patch', token, changes: { "12": "green", ... }, prefs?: {...} }
  * - { action: 'replaceAll', token, progress: { "1": "green", ... }, prefs?: {...} }
- * - { action: 'seedInitial', token, rows: [{id, trad, simp, pinyin, meaning, lesson, status}], prefs?: {...} }
+ * - { action: 'seedInitial', token, rows: [{id, trad, pinyin, meaning, lesson, status}], prefs?: {...} }
  */
 function doPost(e) {
   let lock = null;
@@ -104,7 +112,7 @@ function doPost(e) {
     lockAcquired = true;
 
     const ss = getSpreadsheet_();
-    const { progressSheet, metaSheet } = ensureSyncSheets_(ss);
+    const { progressSheet, metaSheet } = ensureSyncSheets_(ss, true);
 
     if (action === 'patch') {
       return jsonResponse_(handlePatch_(progressSheet, metaSheet, payload));
@@ -166,12 +174,53 @@ function jsonResponse_(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-function ensureSyncSheets_(ss) {
+function isLegacySimpSchema_(progressSheet) {
+  const lastCol = progressSheet.getLastColumn();
+  if (lastCol < LEGACY_STATUS_COL_INDEX + 1 || progressSheet.getLastRow() < 1) {
+    return false;
+  }
+  const headerCount = Math.min(8, lastCol);
+  const headers = progressSheet.getRange(1, 1, 1, headerCount).getValues()[0];
+  return (
+    String(headers[LEGACY_SIMP_COL_INDEX] || '').trim() === 'simp' &&
+    String(headers[LEGACY_STATUS_COL_INDEX] || '').trim() === 'status'
+  );
+}
+
+function migrateLegacySimpColumn_(progressSheet, alreadyLocked) {
+  if (!isLegacySimpSchema_(progressSheet)) {
+    return false;
+  }
+
+  if (alreadyLocked) {
+    progressSheet.deleteColumn(LEGACY_SIMP_COL_NUM);
+    applyProgressFormatting_(progressSheet);
+    return true;
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    // Re-check under ScriptLock so concurrent doGet/setup calls never delete twice
+    if (!isLegacySimpSchema_(progressSheet)) {
+      return false;
+    }
+    progressSheet.deleteColumn(LEGACY_SIMP_COL_NUM);
+    applyProgressFormatting_(progressSheet);
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function ensureSyncSheets_(ss, alreadyLocked) {
   let progressSheet = ss.getSheetByName(SYNC_PROGRESS_SHEET);
   if (!progressSheet) {
     progressSheet = ss.insertSheet(SYNC_PROGRESS_SHEET);
     progressSheet.getRange(1, 1, 1, PROGRESS_HEADERS.length).setValues([PROGRESS_HEADERS]);
     applyProgressFormatting_(progressSheet);
+  } else {
+    migrateLegacySimpColumn_(progressSheet, Boolean(alreadyLocked));
   }
 
   let metaSheet = ss.getSheetByName(SYNC_META_SHEET);
@@ -196,22 +245,22 @@ function applyProgressFormatting_(progressSheet) {
   progressSheet.getRange(1, 1, 1, PROGRESS_HEADERS.length).setFontWeight('bold');
 
   const lastRow = Math.max(1000, progressSheet.getLastRow());
-  const rowRange = progressSheet.getRange('A2:H' + lastRow);
+  const rowRange = progressSheet.getRange('A2:G' + lastRow);
   const rules = [
     SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=$G2="green"')
+      .whenFormulaSatisfied('=$F2="green"')
       .setBackground('#dcfce7')
       .setFontColor('#15803d')
       .setRanges([rowRange])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=$G2="red"')
+      .whenFormulaSatisfied('=$F2="red"')
       .setBackground('#fee2e2')
       .setFontColor('#b91c1c')
       .setRanges([rowRange])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenFormulaSatisfied('=$G2="white"')
+      .whenFormulaSatisfied('=$F2="white"')
       .setBackground('#f8fafc')
       .setFontColor('#334155')
       .setRanges([rowRange])
@@ -232,8 +281,8 @@ function readProgressMap_(progressSheet) {
   // Single batch read of all rows
   const values = progressSheet.getRange(2, 1, lastRow - 1, PROGRESS_HEADERS.length).getValues();
   for (let i = 0; i < values.length; i++) {
-    const id = String(values[i][0]).trim();
-    const st = String(values[i][6]).trim();
+    const id = String(values[i][ID_COL_INDEX]).trim();
+    const st = String(values[i][STATUS_COL_INDEX]).trim();
     if (id && isValidStatus_(st)) {
       progress[id] = st;
       counts[st]++;
@@ -292,14 +341,14 @@ function handlePatch_(progressSheet, metaSheet, payload) {
 
   if (lastRow > 1 && Object.keys(changes).length > 0) {
     const rowCount = lastRow - 1;
-    // Read all data once, mutate columns G & H in memory, write back in ONE batch setValues()
+    // Read all data once, mutate columns F & G in memory, write back in ONE batch setValues()
     const rows = progressSheet.getRange(2, 1, rowCount, PROGRESS_HEADERS.length).getValues();
     const statusAndTime = new Array(rowCount);
 
     for (let i = 0; i < rowCount; i++) {
-      const id = String(rows[i][0]).trim();
-      const curStatus = rows[i][6];
-      const curTime = rows[i][7];
+      const id = String(rows[i][ID_COL_INDEX]).trim();
+      const curStatus = rows[i][STATUS_COL_INDEX];
+      const curTime = rows[i][UPDATED_AT_COL_INDEX];
       const nextStatus = Object.prototype.hasOwnProperty.call(changes, id) ? changes[id] : null;
       if (isValidStatus_(nextStatus)) {
         statusAndTime[i] = [nextStatus, nowIso];
@@ -310,7 +359,7 @@ function handlePatch_(progressSheet, metaSheet, payload) {
     }
 
     if (updatedCount > 0) {
-      progressSheet.getRange(2, 7, rowCount, 2).setValues(statusAndTime);
+      progressSheet.getRange(2, STATUS_COL_NUM, rowCount, 2).setValues(statusAndTime);
     }
   }
 
@@ -344,9 +393,9 @@ function handleReplaceAll_(progressSheet, metaSheet, payload) {
     const statusAndTime = new Array(rowCount);
 
     for (let i = 0; i < rowCount; i++) {
-      const id = String(rows[i][0]).trim();
+      const id = String(rows[i][ID_COL_INDEX]).trim();
       const candidate = Object.prototype.hasOwnProperty.call(incoming, id) ? incoming[id] : null;
-      const existing = String(rows[i][6]).trim();
+      const existing = String(rows[i][STATUS_COL_INDEX]).trim();
       const finalStatus = isValidStatus_(candidate)
         ? candidate
         : (isValidStatus_(existing) ? existing : 'white');
@@ -354,7 +403,7 @@ function handleReplaceAll_(progressSheet, metaSheet, payload) {
       counts[finalStatus]++;
     }
 
-    progressSheet.getRange(2, 7, rowCount, 2).setValues(statusAndTime);
+    progressSheet.getRange(2, STATUS_COL_NUM, rowCount, 2).setValues(statusAndTime);
   }
 
   const meta = readMeta_(metaSheet);
@@ -386,7 +435,6 @@ function handleSeedInitial_(ss, progressSheet, metaSheet, payload) {
     matrix.push([
       r.id,
       String(r.trad || ''),
-      String(r.simp || ''),
       String(r.pinyin || ''),
       String(r.meaning || ''),
       String(r.lesson || ''),
