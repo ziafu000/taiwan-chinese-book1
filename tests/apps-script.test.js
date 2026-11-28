@@ -138,9 +138,10 @@ function createMockGasEnv({ syncPin = "TESTPIN123" } = {}) {
         const rule = {};
         return {
           whenTextEqualTo(v) { rule.text = v; return this; },
+          whenFormulaSatisfied(formula) { rule.formula = formula; return this; },
           setBackground(bg) { rule.bg = bg; return this; },
           setFontColor(fg) { rule.fg = fg; return this; },
-          setRanges(r) { rule.ranges = r; return this; },
+          setRanges(r) { rule.ranges = Array.from(r); return this; },
           build() { return rule; }
         };
       }
@@ -247,7 +248,26 @@ test("Code.gs seedInitial, pull, batch patch, and replaceAll work cleanly withou
 
   const progressSheet = sheets.get("sync_progress");
   assert.equal(progressSheet._getFrozenRows(), 1);
-  assert.equal(progressSheet._getCfRules().length, 3);
+  assert.deepEqual(progressSheet._getCfRules(), [
+    {
+      formula: '=$G2="green"',
+      bg: "#dcfce7",
+      fg: "#15803d",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    },
+    {
+      formula: '=$G2="red"',
+      bg: "#fee2e2",
+      fg: "#b91c1c",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    },
+    {
+      formula: '=$G2="white"',
+      bg: "#f8fafc",
+      fg: "#334155",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    }
+  ]);
 
   // 2. pull
   const pullRes = JSON.parse(sandbox.doGet({
@@ -454,4 +474,68 @@ test("Code.gs rejects prototype-inherited status names and array prefs across al
   assert.deepEqual(pullRes.progress, { "1": "green", "2": "red" });
   assert.deepEqual(pullRes.counts, { green: 1, red: 1, white: 0 });
   assert.deepEqual(pullRes.prefs, { showPinyin: false, selectedLessons: ["L1"] });
+});
+
+test("setupSyncSheets re-applies full-row conditional formatting on existing sync_progress without touching data or protected tabs", () => {
+  const { sandbox, sheets, getStats, resetCounts } = createMockGasEnv({ syncPin: "PIN2026" });
+
+  // Seed initial data so sync_progress and sync_meta already exist
+  const seedRes = JSON.parse(sandbox.doPost({
+    postData: {
+      contents: JSON.stringify({
+        action: "seedInitial",
+        token: "PIN2026",
+        rows: [
+          { id: 1, trad: "零", simp: "零", pinyin: "líng", meaning: "0", lesson: "L1", status: "green" },
+          { id: 2, trad: "一", simp: "一", pinyin: "yī", meaning: "1", lesson: "L1", status: "red" }
+        ]
+      })
+    }
+  }).getContent());
+  assert.equal(seedRes.ok, true);
+
+  const progressSheet = sheets.get("sync_progress");
+  const snapshotBefore = progressSheet._grid.map(row => [...row]);
+
+  // Simulate legacy single-column G2:G1000 rules on an existing sheet
+  progressSheet.setConditionalFormatRules([
+    { text: "green", bg: "#dcfce7", fg: "#15803d", ranges: [{ _a1: "G2:G1000", _sheet: "sync_progress" }] }
+  ]);
+  resetCounts();
+
+  const setupRes = sandbox.setupSyncSheets();
+  assert.equal(setupRes.ok, true);
+  assert.equal(setupRes.progressSheet, "sync_progress");
+  assert.equal(setupRes.metaSheet, "sync_meta");
+
+  // Full-row rules are re-applied cleanly
+  assert.deepEqual(progressSheet._getCfRules(), [
+    {
+      formula: '=$G2="green"',
+      bg: "#dcfce7",
+      fg: "#15803d",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    },
+    {
+      formula: '=$G2="red"',
+      bg: "#fee2e2",
+      fg: "#b91c1c",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    },
+    {
+      formula: '=$G2="white"',
+      bg: "#f8fafc",
+      fg: "#334155",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    }
+  ]);
+
+  // Existing data in sync_progress and protected tabs remain completely untouched
+  assert.deepEqual(progressSheet._grid, snapshotBefore);
+  assert.equal(getStats().setValuesCallCount, 0);
+  assert.equal(getStats().setValueSingleCallCount, 0);
+  assert.equal(sheets.get("Sheet1")._getMutated(), false);
+  assert.equal(sheets.get("tổng hợp")._getMutated(), false);
+  assert.deepEqual(sheets.get("Sheet1")._grid, [["Original", "Data"]]);
+  assert.deepEqual(sheets.get("tổng hợp")._grid, [["Tổng hợp", "Gốc"]]);
 });
