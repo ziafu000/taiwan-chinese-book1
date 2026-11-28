@@ -89,7 +89,7 @@
             <span>▾</span>
           </button>
           <div class="lesson-popover-backdrop" id="lessonPopoverBackdrop" onclick="closeLessonPopover()"></div>
-          <div class="lesson-popover" id="lessonPopover" role="dialog" aria-label="Chọn bài học" onclick="event.stopPropagation()">
+          <div class="lesson-popover" id="lessonPopover" role="dialog" aria-modal="true" aria-label="Chọn bài học" tabindex="-1" onclick="event.stopPropagation()">
             <div class="lesson-sheet-header">
               <strong>📖 Chọn bài học</strong>
               <button class="modal-close-btn" type="button" onclick="closeLessonPopover()" aria-label="Đóng">✕</button>
@@ -122,7 +122,7 @@
 </div>
 
 <!-- Sync Settings Modal -->
-<div id="syncModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="syncModalTitle" onclick="onSyncBackdropClick(event)">
+<div id="syncModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="syncModalTitle" tabindex="-1" onclick="onSyncBackdropClick(event)">
   <div class="modal-dialog" onclick="event.stopPropagation()">
     <div class="modal-header">
       <h2 id="syncModalTitle">⚙️ Cài đặt Đồng bộ Đám mây</h2>

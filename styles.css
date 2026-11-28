@@ -503,37 +503,33 @@ header {
   border-color: #93c5fd;
 }
 
-.fc-stage-tags {
+.fc-lesson-tag {
   position: absolute;
   top: 14px;
   left: 16px;
-  right: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.fc-lesson-tag {
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--muted);
   background: #f1f5f9;
   padding: 3px 10px;
   border-radius: 999px;
-  min-width: 0;
-  flex: 0 1 auto;
+  max-width: calc(100% - 220px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .fc-status-tag {
+  position: absolute;
+  top: 14px;
+  right: 16px;
   font-size: 0.78rem;
   font-weight: 700;
   padding: 3px 10px;
   border-radius: 999px;
-  flex-shrink: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1224,11 +1220,12 @@ tr:hover td {
     justify-content: center;
     white-space: normal;
     text-align: center;
-    min-height: 38px;
+    min-height: 44px;
   }
 
   .header-actions .btn {
-    min-height: 40px;
+    min-height: 44px;
+    min-width: 44px;
     padding: 6px 8px;
     font-size: 0.8rem;
     text-align: center;
@@ -1243,7 +1240,11 @@ tr:hover td {
   }
 
   .filter-pill {
-    min-height: 40px;
+    min-height: 44px;
+    min-width: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 8px 12px;
   }
 
@@ -1332,7 +1333,7 @@ tr:hover td {
   }
 
   .lesson-pop-actions .btn {
-    min-height: 40px;
+    min-height: 44px;
     flex: 1 1 auto;
   }
 
@@ -1365,11 +1366,16 @@ tr:hover td {
     padding: 52px 12px 22px;
   }
 
-  .fc-stage-tags {
+  .fc-lesson-tag {
     top: 12px;
     left: 10px;
+    max-width: calc(100% - 196px);
+  }
+
+  .fc-status-tag {
+    top: 12px;
     right: 10px;
-    gap: 6px;
+    max-width: 170px;
   }
 
   .fc-hanzi {
@@ -1460,12 +1466,14 @@ tr:hover td {
   }
 
   .btn {
-    min-height: 40px;
+    min-height: 44px;
+    min-width: 44px;
   }
 
   .search-input {
     min-width: 0;
     width: 100%;
+    min-height: 44px;
   }
 
   .table-tools {
@@ -1488,8 +1496,10 @@ tr:hover td {
   }
 
   .mini-dot {
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
     font-size: 0.9rem;
   }
 

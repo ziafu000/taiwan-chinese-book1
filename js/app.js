@@ -52,6 +52,8 @@ let tableSearch = "";
 
 // Sync UI state
 let syncModalOpen = false;
+let syncModalPrevFocus = null;
+let lessonPopoverPrevFocus = null;
 let lastSyncState = {
   status: "disconnected",
   label: SYNC_STATUS_LABELS.disconnected,
@@ -251,18 +253,29 @@ function openSyncModal() {
     meta: CloudSync.getMeta()
   });
 
-  closeLessonPopover();
+  if (!syncModalOpen) {
+    syncModalPrevFocus = isLessonPopoverOpen()
+      ? (lessonPopoverPrevFocus || document.getElementById("lessonPickerBtn"))
+      : document.activeElement;
+  }
+  closeLessonPopover(false);
   syncModalOpen = true;
   backdrop.classList.add("open");
   updateBodyScrollLock();
-  setTimeout(() => pinInput.focus(), 30);
+  pinInput.focus();
 }
 
-function closeSyncModal() {
+function closeSyncModal(restoreFocus = true) {
   const backdrop = document.getElementById("syncModalBackdrop");
+  const wasOpen = syncModalOpen;
   if (backdrop) backdrop.classList.remove("open");
   syncModalOpen = false;
   updateBodyScrollLock();
+  const target = syncModalPrevFocus;
+  syncModalPrevFocus = null;
+  if (wasOpen && restoreFocus && target && typeof target.focus === "function") {
+    target.focus();
+  }
 }
 
 function onSyncBackdropClick(e) {
@@ -373,6 +386,58 @@ function isLessonPopoverOpen() {
   return Boolean(pop && pop.classList.contains("open"));
 }
 
+const FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function isElementVisible(el) {
+  if (!el || el.hidden || el.disabled) return false;
+  if (typeof window.getComputedStyle === "function") {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const style = window.getComputedStyle(cur);
+      if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+      cur = cur.parentElement;
+    }
+  }
+  return true;
+}
+
+function getFocusableElements(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return [];
+  return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(isElementVisible);
+}
+
+function focusFirstInDialog(container) {
+  if (!container) return;
+  const focusables = getFocusableElements(container);
+  const target = focusables[0] || container;
+  if (target && typeof target.focus === "function") target.focus();
+}
+
+function trapDialogFocus(e, container) {
+  if (!container) return;
+  const focusables = getFocusableElements(container);
+  if (!focusables.length) {
+    e.preventDefault();
+    if (typeof container.focus === "function") container.focus();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  const inside = Boolean(
+    active && (active === container || (typeof container.contains === "function" ? container.contains(active) : focusables.includes(active)))
+  );
+  if (e.shiftKey) {
+    if (!inside || active === first || active === container) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (!inside || active === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 function updateBodyScrollLock() {
   if (!document.body || !document.body.classList) return;
   document.body.classList.toggle("scroll-locked", Boolean(syncModalOpen || (isLessonPopoverOpen() && isMobileViewport())));
@@ -396,22 +461,33 @@ function openLessonPopover() {
   const bd = document.getElementById("lessonPopoverBackdrop");
   const btn = document.getElementById("lessonPickerBtn");
   if (!pop) return;
-  if (syncModalOpen) closeSyncModal();
+  if (!isLessonPopoverOpen()) {
+    const prevFocus = syncModalOpen ? syncModalPrevFocus : (document.activeElement || btn);
+    lessonPopoverPrevFocus = prevFocus || btn;
+  }
+  if (syncModalOpen) closeSyncModal(false);
   pop.classList.add("open");
   if (bd) bd.classList.add("open");
   if (btn) btn.setAttribute("aria-expanded", "true");
   updateBodyScrollLock();
   clampLessonPopover();
+  focusFirstInDialog(pop);
 }
 
-function closeLessonPopover() {
+function closeLessonPopover(restoreFocus = true) {
   const pop = document.getElementById("lessonPopover");
   const bd = document.getElementById("lessonPopoverBackdrop");
   const btn = document.getElementById("lessonPickerBtn");
+  const wasOpen = Boolean(pop && pop.classList.contains("open"));
   if (pop) { pop.classList.remove("open"); pop.style.transform = ""; }
   if (bd) bd.classList.remove("open");
   if (btn) btn.setAttribute("aria-expanded", "false");
   updateBodyScrollLock();
+  const target = lessonPopoverPrevFocus || btn;
+  lessonPopoverPrevFocus = null;
+  if (wasOpen && restoreFocus && target && typeof target.focus === "function") {
+    target.focus();
+  }
 }
 
 function toggleLessonPopover(e) {
@@ -425,7 +501,7 @@ function toggleLessonPopover(e) {
 document.addEventListener("click", (e) => {
   const wrap = document.getElementById("lessonPickerWrap");
   if (wrap && isLessonPopoverOpen() && !wrap.contains(e.target)) {
-    closeLessonPopover();
+    closeLessonPopover(false);
   }
 });
 
@@ -689,10 +765,8 @@ function renderFlashcard(ws, list) {
       </div>
 
       <div class="fc-stage" onclick="toggleFlashcardFlip(${card.id})">
-        <div class="fc-stage-tags">
-          <span class="fc-lesson-tag">${escapeHtml(card.lesson)}</span>
-          ${statusBadgeHTML(card.status)}
-        </div>
+        <span class="fc-lesson-tag">${escapeHtml(card.lesson)}</span>
+        ${statusBadgeHTML(card.status)}
 
         <div class="fc-hanzi trad-font">${escapeHtml(card.trad)}</div>
         ${(fcFlipped || showPinyin) ? `<div class="fc-pinyin">${escapeHtml(card.pinyin)}</div>` : ""}
@@ -1625,11 +1699,13 @@ function resetAllProgress() {
 // Keyboard shortcuts for Flashcard mode & Modal Escape
 document.addEventListener("keydown", e => {
   if (isLessonPopoverOpen()) {
-    if (e.key === "Escape") closeLessonPopover();
+    if (e.key === "Escape") closeLessonPopover(true);
+    else if (e.key === "Tab") trapDialogFocus(e, document.getElementById("lessonPopover"));
     return;
   }
   if (syncModalOpen) {
-    if (e.key === "Escape") closeSyncModal();
+    if (e.key === "Escape") closeSyncModal(true);
+    else if (e.key === "Tab") trapDialogFocus(e, document.getElementById("syncModalBackdrop"));
     return;
   }
   if (currentMode !== "flashcard") return;

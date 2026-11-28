@@ -18,11 +18,28 @@ function createAppSandbox(options = {}) {
   const winListeners = new Map();
   let viewportWidth = options.viewportWidth ?? 1024;
 
-  function makeEl(id) {
+  const doc = {
+    activeElement: null,
+    body: null,
+    documentElement: null,
+    getElementById(id) {
+      return elements.get(id) || null;
+    },
+    querySelectorAll() { return []; },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    }
+  };
+
+  function makeEl(id, extra = {}) {
     const classes = new Set();
     const attrs = new Map();
     const el = {
       id,
+      nodeType: 1,
+      parentElement: null,
+      hidden: false,
       innerHTML: "",
       textContent: "",
       className: "",
@@ -32,6 +49,8 @@ function createAppSandbox(options = {}) {
       title: "",
       style: {},
       dataset: {},
+      _display: "block",
+      _focusables: [],
       _rect: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
       classList: {
         add(...cls) { cls.forEach(c => classes.add(c)); },
@@ -51,8 +70,10 @@ function createAppSandbox(options = {}) {
       setAttribute(name, val) { attrs.set(name, String(val)); },
       getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
       getBoundingClientRect() { return el._rect; },
-      contains() { return false; },
-      focus() {}
+      querySelectorAll() { return el._focusables; },
+      contains(target) { return target === el || el._focusables.includes(target); },
+      focus() { doc.activeElement = el; },
+      ...extra
     };
     return el;
   }
@@ -73,6 +94,8 @@ function createAppSandbox(options = {}) {
 
   const bodyEl = makeEl("body");
   const documentElement = { clientWidth: viewportWidth };
+  doc.body = bodyEl;
+  doc.documentElement = documentElement;
 
   const storageMap = new Map();
   const safeStorage = createSafeStorage({
@@ -112,6 +135,12 @@ function createAppSandbox(options = {}) {
       const m = /\(max-width:\s*(\d+)px\)/.exec(query);
       return { matches: m ? viewportWidth <= Number(m[1]) : false, media: query };
     },
+    getComputedStyle(el) {
+      return {
+        display: el && el._display !== undefined ? el._display : "block",
+        visibility: "visible"
+      };
+    },
     addEventListener(type, fn) {
       if (!winListeners.has(type)) winListeners.set(type, []);
       winListeners.get(type).push(fn);
@@ -126,19 +155,7 @@ function createAppSandbox(options = {}) {
     SYNC_STATUS_LABELS,
     window: sandboxWindow,
     SpeechSynthesisUtterance,
-    document: {
-      activeElement: null,
-      body: bodyEl,
-      documentElement,
-      getElementById(id) {
-        return elements.get(id) || null;
-      },
-      querySelectorAll() { return []; },
-      addEventListener(type, fn) {
-        if (!docListeners.has(type)) docListeners.set(type, []);
-        docListeners.get(type).push(fn);
-      }
-    },
+    document: doc,
     navigator: {},
     setTimeout(fn) { return 0; },
     clearTimeout() {},
@@ -172,6 +189,8 @@ function createAppSandbox(options = {}) {
 
   return {
     sandbox,
+    doc,
+    makeEl,
     elements,
     bodyEl,
     spoken,
@@ -263,9 +282,11 @@ test("Typing Mode auto-green on the last remaining word keeps feedback visible u
   assert.ok(wsHtmlAfterNext.includes("Không còn từ nào"));
 });
 
-test("overlay state contract: lesson picker and sync modal enforce scroll lock, mutual exclusivity, and keyboard isolation", () => {
+test("overlay state contract: lesson picker and sync modal enforce scroll lock, mutual exclusivity, keyboard isolation, and modal focus trap", () => {
   const {
     sandbox,
+    doc,
+    makeEl,
     elements,
     bodyEl,
     spoken,
@@ -278,41 +299,93 @@ test("overlay state contract: lesson picker and sync modal enforce scroll lock, 
   const popBackdrop = elements.get("lessonPopoverBackdrop");
   const pickerBtn = elements.get("lessonPickerBtn");
   const syncBackdrop = elements.get("syncModalBackdrop");
+  const syncPinInput = elements.get("syncPinInput");
+  const syncUrlInput = elements.get("syncUrlInput");
+  const syncSubmitBtn = makeEl("syncSubmitBtn");
+  const ws = elements.get("workspace");
 
-  function makeKeyEvent(key, code = "") {
+  const sheetHeader = makeEl("sheetHeader", { _display: "none", parentElement: pop });
+  const sheetCloseBtn = makeEl("sheetCloseBtn", { parentElement: sheetHeader });
+  const selectAllBtn = makeEl("selectAllBtn", { parentElement: pop });
+  const lastLessonCheckbox = makeEl("lastLessonCheckbox", { parentElement: pop });
+  pop._focusables = [sheetCloseBtn, selectAllBtn, lastLessonCheckbox];
+  syncBackdrop._focusables = [syncPinInput, syncUrlInput, syncSubmitBtn];
+
+  function makeKeyEvent(key, code = "", extra = {}) {
     return {
       key,
       code,
+      shiftKey: false,
       defaultPrevented: false,
-      preventDefault() { this.defaultPrevented = true; }
+      preventDefault() { this.defaultPrevented = true; },
+      ...extra
     };
   }
 
   sandbox.switchMode("flashcard");
-  const firstCard = sandbox.getFilteredList()[0];
+  const list = sandbox.getFilteredList();
+  const firstCard = list[0];
+  const secondCard = list[1];
+  assert.ok(firstCard && secondCard && firstCard.trad !== secondCard.trad);
   const initialStatus = firstCard.status;
+  const firstCardCounter = `Thẻ <strong>1</strong> / <strong>${list.length}</strong>`;
+  const secondCardCounter = `Thẻ <strong>2</strong> / <strong>${list.length}</strong>`;
+  assert.ok(ws.innerHTML.includes(firstCardCounter));
+  assert.ok(ws.innerHTML.includes(firstCard.trad));
 
+  pickerBtn.focus();
   sandbox.openLessonPopover();
   assert.equal(pop.classList.contains("open"), true);
   assert.equal(popBackdrop.classList.contains("open"), true);
   assert.equal(pickerBtn.getAttribute("aria-expanded"), "true");
   assert.equal(bodyEl.classList.contains("scroll-locked"), false);
+  // Desktop hides .lesson-sheet-header, so focus skips sheetCloseBtn and moves to selectAllBtn
+  assert.equal(doc.activeElement, selectAllBtn);
 
   const spaceEvent = makeKeyEvent(" ", "Space");
   dispatchDocumentEvent("keydown", spaceEvent);
   dispatchDocumentEvent("keydown", makeKeyEvent("s"));
   dispatchDocumentEvent("keydown", makeKeyEvent("3"));
   dispatchDocumentEvent("keydown", makeKeyEvent("ArrowRight"));
+  dispatchDocumentEvent("keydown", makeKeyEvent("ArrowLeft"));
   assert.equal(spaceEvent.defaultPrevented, false);
   assert.equal(spoken.length, 0);
   assert.equal(queuedChanges.length, 0);
   assert.equal(firstCard.status, initialStatus);
-  assert.equal(elements.get("workspace").innerHTML.includes("fc-meaning"), false);
+  assert.equal(ws.innerHTML.includes("fc-meaning"), false);
+  assert.ok(ws.innerHTML.includes(firstCardCounter), "Arrow keys must not advance flashcard while lesson picker is open");
+  assert.ok(ws.innerHTML.includes(firstCard.trad));
 
+  // Tab trap inside lesson popover on mobile (where sheetHeader is visible)
   setViewportWidth(390);
+  sheetHeader._display = "flex";
   assert.equal(bodyEl.classList.contains("scroll-locked"), true);
 
+  sheetCloseBtn.focus();
+  const shiftTabFirst = makeKeyEvent("Tab", "Tab", { shiftKey: true });
+  dispatchDocumentEvent("keydown", shiftTabFirst);
+  assert.equal(shiftTabFirst.defaultPrevented, true);
+  assert.equal(doc.activeElement, lastLessonCheckbox);
+
+  const tabLast = makeKeyEvent("Tab", "Tab");
+  dispatchDocumentEvent("keydown", tabLast);
+  assert.equal(tabLast.defaultPrevented, true);
+  assert.equal(doc.activeElement, sheetCloseBtn);
+
+  selectAllBtn.focus();
+  const tabMiddle = makeKeyEvent("Tab", "Tab");
+  dispatchDocumentEvent("keydown", tabMiddle);
+  assert.equal(tabMiddle.defaultPrevented, false);
+
+  // If focus ever leaves the dialog, Tab pulls it back in
+  pickerBtn.focus();
+  const tabOutside = makeKeyEvent("Tab", "Tab");
+  dispatchDocumentEvent("keydown", tabOutside);
+  assert.equal(tabOutside.defaultPrevented, true);
+  assert.equal(doc.activeElement, sheetCloseBtn);
+
   setViewportWidth(1024);
+  sheetHeader._display = "none";
   assert.equal(bodyEl.classList.contains("scroll-locked"), false);
 
   dispatchDocumentEvent("keydown", makeKeyEvent("Escape"));
@@ -320,13 +393,16 @@ test("overlay state contract: lesson picker and sync modal enforce scroll lock, 
   assert.equal(popBackdrop.classList.contains("open"), false);
   assert.equal(pickerBtn.getAttribute("aria-expanded"), "false");
   assert.equal(bodyEl.classList.contains("scroll-locked"), false);
+  assert.equal(doc.activeElement, pickerBtn);
 
   setViewportWidth(390);
+  sheetHeader._display = "flex";
   sandbox.toggleLessonPopover({ stopPropagation() {} });
   assert.equal(pop.classList.contains("open"), true);
   assert.equal(popBackdrop.classList.contains("open"), true);
   assert.equal(pickerBtn.getAttribute("aria-expanded"), "true");
   assert.equal(bodyEl.classList.contains("scroll-locked"), true);
+  assert.equal(doc.activeElement, sheetCloseBtn);
 
   sandbox.openSyncModal();
   assert.equal(syncBackdrop.classList.contains("open"), true);
@@ -334,6 +410,7 @@ test("overlay state contract: lesson picker and sync modal enforce scroll lock, 
   assert.equal(popBackdrop.classList.contains("open"), false);
   assert.equal(pickerBtn.getAttribute("aria-expanded"), "false");
   assert.equal(bodyEl.classList.contains("scroll-locked"), true);
+  assert.equal(doc.activeElement, syncPinInput);
 
   setViewportWidth(1024);
   assert.equal(bodyEl.classList.contains("scroll-locked"), true);
@@ -341,12 +418,29 @@ test("overlay state contract: lesson picker and sync modal enforce scroll lock, 
   const syncSpaceEvent = makeKeyEvent(" ", "Space");
   dispatchDocumentEvent("keydown", syncSpaceEvent);
   dispatchDocumentEvent("keydown", makeKeyEvent("3"));
+  dispatchDocumentEvent("keydown", makeKeyEvent("ArrowRight"));
+  dispatchDocumentEvent("keydown", makeKeyEvent("ArrowLeft"));
   assert.equal(syncSpaceEvent.defaultPrevented, false);
   assert.equal(queuedChanges.length, 0);
+  assert.ok(ws.innerHTML.includes(firstCardCounter), "Arrow keys must not advance flashcard while sync modal is open");
+  assert.ok(ws.innerHTML.includes(firstCard.trad));
+
+  // Tab trap inside sync modal
+  syncPinInput.focus();
+  const syncShiftTab = makeKeyEvent("Tab", "Tab", { shiftKey: true });
+  dispatchDocumentEvent("keydown", syncShiftTab);
+  assert.equal(syncShiftTab.defaultPrevented, true);
+  assert.equal(doc.activeElement, syncSubmitBtn);
+
+  const syncTabLast = makeKeyEvent("Tab", "Tab");
+  dispatchDocumentEvent("keydown", syncTabLast);
+  assert.equal(syncTabLast.defaultPrevented, true);
+  assert.equal(doc.activeElement, syncPinInput);
 
   dispatchDocumentEvent("keydown", makeKeyEvent("Escape"));
   assert.equal(syncBackdrop.classList.contains("open"), false);
   assert.equal(bodyEl.classList.contains("scroll-locked"), false);
+  assert.equal(doc.activeElement, pickerBtn);
 
   sandbox.openSyncModal();
   sandbox.openLessonPopover();
@@ -360,36 +454,40 @@ test("overlay state contract: lesson picker and sync modal enforce scroll lock, 
   const activeSpaceEvent = makeKeyEvent(" ", "Space");
   dispatchDocumentEvent("keydown", activeSpaceEvent);
   assert.equal(activeSpaceEvent.defaultPrevented, true);
-  assert.equal(elements.get("workspace").innerHTML.includes("fc-meaning"), true);
+  assert.equal(ws.innerHTML.includes("fc-meaning"), true);
+
+  // Positive control: ArrowRight advances to the second card once overlays are closed
+  dispatchDocumentEvent("keydown", makeKeyEvent("ArrowRight"));
+  assert.ok(ws.innerHTML.includes(secondCardCounter));
+  assert.ok(ws.innerHTML.includes(secondCard.trad));
 });
 
 test("clampLessonPopover keeps desktop popover within 8px viewport bounds and clears transform on mobile or close", () => {
   const { sandbox, elements, setViewportWidth } = createAppSandbox({ viewportWidth: 800 });
   const pop = elements.get("lessonPopover");
 
-  function parseTranslateX(transform) {
-    if (!transform) return 0;
+  function assertClampedWithinViewport(rect, transform, viewportWidth, expectedDx) {
     const match = /^translateX\((-?\d+)px\)$/.exec(transform);
-    assert.ok(match, `Unexpected transform format: ${transform}`);
-    return Number(match[1]);
+    assert.ok(match, `Expected translateX(<px>), got: ${transform}`);
+    const dx = Number(match[1]);
+    assert.ok(
+      rect.left + dx >= 8 && rect.right + dx <= viewportWidth - 8,
+      `Expected translated rect [${rect.left + dx}, ${rect.right + dx}] within [8, ${viewportWidth - 8}]`
+    );
+    if (expectedDx !== undefined) assert.equal(dx, expectedDx);
   }
 
   pop._rect = { left: -24, right: 416, top: 60, bottom: 380, width: 440, height: 320 };
   sandbox.openLessonPopover();
-  let dx = parseTranslateX(pop.style.transform);
-  assert.ok(pop._rect.left + dx >= 8 && pop._rect.right + dx <= 800 - 8);
-  assert.equal(dx, 32);
+  assertClampedWithinViewport(pop._rect, pop.style.transform, 800, 32);
 
   pop._rect = { left: 420, right: 860, top: 60, bottom: 380, width: 440, height: 320 };
   sandbox.clampLessonPopover();
-  dx = parseTranslateX(pop.style.transform);
-  assert.ok(pop._rect.left + dx >= 8 && pop._rect.right + dx <= 800 - 8);
-  assert.equal(dx, -68);
+  assertClampedWithinViewport(pop._rect, pop.style.transform, 800, -68);
 
   pop._rect = { left: 7.4, right: 447.4, top: 60, bottom: 380, width: 440, height: 320 };
   sandbox.clampLessonPopover();
-  dx = parseTranslateX(pop.style.transform);
-  assert.ok(pop._rect.left + dx >= 8 && pop._rect.right + dx <= 800 - 8);
+  assertClampedWithinViewport(pop._rect, pop.style.transform, 800, 1);
 
   pop._rect = { left: 100, right: 540, top: 60, bottom: 380, width: 440, height: 320 };
   sandbox.clampLessonPopover();
@@ -397,13 +495,13 @@ test("clampLessonPopover keeps desktop popover within 8px viewport bounds and cl
 
   pop._rect = { left: -30, right: 410, top: 60, bottom: 380, width: 440, height: 320 };
   sandbox.clampLessonPopover();
-  assert.notEqual(pop.style.transform, "");
+  assertClampedWithinViewport(pop._rect, pop.style.transform, 800, 38);
 
   setViewportWidth(390);
   assert.equal(pop.style.transform, "");
 
   setViewportWidth(800);
-  assert.notEqual(pop.style.transform, "");
+  assertClampedWithinViewport(pop._rect, pop.style.transform, 800, 38);
 
   sandbox.closeLessonPopover();
   assert.equal(pop.style.transform, "");
