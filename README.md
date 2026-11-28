@@ -54,7 +54,7 @@ Backend lưu trữ trong 2 sheet riêng biệt và **tuyệt đối không chạ
 
 ## Kết nối thiết bị mới (PC / Điện thoại)
 
-- **Cách 1 (Nhanh nhất):** Mở đường dẫn trang web kèm tham số `?pin=<MÃ_PIN_CỦA_BẠN>`. Ứng dụng sẽ tự động lưu mã PIN vào trình duyệt, xóa `?pin=` khỏi thanh địa chỉ và tải ngay tiến độ mới nhất từ Google Sheets.
+- **Cách 1 (Nhanh nhất):** Mở đường dẫn trang web kèm tham số `?pin=<MÃ_PIN_CỦA_BẠN>` (URL Web App đã được cấu hình sẵn trong ứng dụng). Ứng dụng sẽ tự động lưu mã PIN vào trình duyệt, xóa `?pin=` khỏi thanh địa chỉ và tải ngay tiến độ mới nhất từ Google Sheets.
 - **Cách 2 (Thủ công):** Bấm nút **⚙️ Cài đặt Sync** trên thanh tiêu đề → nhập mã PIN (và chỉnh URL nếu cần) → bấm **☁️ Lưu & Đồng bộ**.
 - **Thêm vào màn hình chính điện thoại:**
   - **iOS (Safari):** Bấm nút Chia sẻ (Share) → *Thêm vào MH chính (Add to Home Screen)*.

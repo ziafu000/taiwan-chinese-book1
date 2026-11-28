@@ -13,8 +13,8 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  // Populated after Apps Script deployment in Phase 2. Never hardcode SYNC_PIN here.
-  const DEFAULT_SYNC_URL = "";
+  // Public Apps Script Web App endpoint. Never hardcode SYNC_PIN here.
+  const DEFAULT_SYNC_URL = "https://script.google.com/macros/s/AKfycbwqcHO2xBYi_tuMzwNXiauces4X1bCQGRfXFrNFML9ww6hCgBSg8QpPA042H2qQ-3JPug/exec";
 
   const SYNC_PIN_KEY = "taiwan_chinese_book1_sync_pin_v1";
   const SYNC_URL_KEY = "taiwan_chinese_book1_sync_url_v1";
