@@ -25,28 +25,25 @@
   padding: 0;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
   background: var(--bg);
   color: var(--text);
   line-height: 1.5;
   padding-bottom: 56px;
-}
-
-.trad-font {
-  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "PMingLiU", serif;
-}
-
-html {
-  -webkit-text-size-adjust: 100%;
-}
-
-body {
   overflow-x: hidden;
 }
 
 body.scroll-locked {
   overflow: hidden;
+}
+
+.trad-font {
+  font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "PMingLiU", serif;
 }
 
 header {
@@ -75,12 +72,14 @@ header {
   font-size: 1.32rem;
   font-weight: 700;
   letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
 }
 
 .header-title p {
   font-size: 0.84rem;
   color: #94a3b8;
   margin-top: 2px;
+  overflow-wrap: anywhere;
 }
 
 .header-actions {
@@ -504,30 +503,38 @@ header {
   border-color: #93c5fd;
 }
 
-.fc-lesson-tag {
+.fc-stage-tags {
   position: absolute;
   top: 14px;
   left: 16px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fc-lesson-tag {
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--muted);
   background: #f1f5f9;
   padding: 3px 10px;
   border-radius: 999px;
-  max-width: 55%;
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .fc-status-tag {
-  position: absolute;
-  top: 14px;
-  right: 16px;
   font-size: 0.78rem;
   font-weight: 700;
   padding: 3px 10px;
   border-radius: 999px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .inline-status-pill {
@@ -949,6 +956,7 @@ header {
 
 .table-wrap {
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border);
   border-radius: 12px;
   max-height: 560px;
@@ -1181,11 +1189,19 @@ tr:hover td {
 /* Mobile polish (360px - 640px) */
 @media (max-width: 640px) {
   header {
-    padding: 16px 0;
+    padding: calc(16px + env(safe-area-inset-top)) 0 16px;
   }
 
   .container {
     padding: 0 12px;
+  }
+
+  input,
+  select,
+  textarea,
+  .search-input,
+  .form-input {
+    font-size: 16px;
   }
 
   .header-title h1 {
@@ -1198,95 +1214,9 @@ tr:hover td {
 
   .header-actions {
     width: 100%;
-    gap: 6px;
-  }
-
-  .card-box {
-    padding: 16px 14px;
-    border-radius: 14px;
-  }
-
-  .fc-stage {
-    min-height: 250px;
-    padding: 44px 14px 22px;
-  }
-
-  .fc-meaning {
-    font-size: 1.2rem;
-    padding: 8px 16px;
-  }
-
-  .fc-shortcuts-hint {
-    display: none;
-  }
-
-  .match-board {
-    gap: 10px;
-  }
-
-  .match-tile {
-    padding: 10px 8px;
-    min-height: 58px;
-  }
-
-  .c-slot {
-    width: 56px;
-    height: 56px;
-    font-size: 1.65rem;
-  }
-
-  .c-tile {
-    width: 54px;
-    height: 54px;
-    font-size: 1.55rem;
-  }
-
-  .search-input {
-    min-width: 0;
-    width: 100%;
-  }
-
-  .right-controls {
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .toast {
-    left: 16px;
-    right: 16px;
-    bottom: 16px;
-    text-align: center;
-  }
-}
-
-/* ---- Mobile UX polish ---- */
-.table-wrap {
-  -webkit-overflow-scrolling: touch;
-}
-
-.header-title h1,
-.header-title p {
-  overflow-wrap: anywhere;
-}
-
-@media (max-width: 640px) {
-  header {
-    padding: calc(16px + env(safe-area-inset-top)) 0 16px;
-  }
-
-  input,
-  select,
-  textarea,
-  .typing-input,
-  .search-input,
-  .form-input {
-    font-size: 16px;
-  }
-
-  /* header / sync bar */
-  .header-actions {
     display: grid;
     grid-template-columns: 1fr 1fr;
+    gap: 6px;
   }
 
   .header-actions .sync-pill {
@@ -1308,7 +1238,6 @@ tr:hover td {
     padding: 10px 12px;
   }
 
-  /* controls */
   .controls-panel {
     padding: 12px;
   }
@@ -1332,6 +1261,9 @@ tr:hover td {
   .lesson-picker-btn {
     min-height: 44px;
     width: 100%;
+  }
+
+  .pinyin-toggle {
     justify-content: center;
   }
 
@@ -1349,7 +1281,6 @@ tr:hover td {
     padding: 8px 6px;
   }
 
-  /* lesson bottom sheet */
   .lesson-popover-backdrop.open {
     display: block;
     position: fixed;
@@ -1358,8 +1289,7 @@ tr:hover td {
     z-index: 950;
   }
 
-  .lesson-popover,
-  .lesson-popover.open {
+  .lesson-popover {
     position: fixed;
     left: 0;
     right: 0;
@@ -1425,23 +1355,35 @@ tr:hover td {
     flex-shrink: 0;
   }
 
-  /* flashcard */
+  .card-box {
+    padding: 16px 14px;
+    border-radius: 14px;
+  }
+
   .fc-stage {
+    min-height: 250px;
     padding: 52px 12px 22px;
   }
 
-  .fc-lesson-tag {
-    max-width: calc(100% - 120px);
+  .fc-stage-tags {
+    top: 12px;
     left: 10px;
-  }
-
-  .fc-status-tag {
     right: 10px;
+    gap: 6px;
   }
 
   .fc-hanzi {
     max-width: 100%;
     overflow-wrap: anywhere;
+  }
+
+  .fc-meaning {
+    font-size: 1.2rem;
+    padding: 8px 16px;
+  }
+
+  .fc-shortcuts-hint {
+    display: none;
   }
 
   .fc-actions {
@@ -1484,12 +1426,18 @@ tr:hover td {
     padding: 12px;
   }
 
+  .match-board {
+    gap: 10px;
+  }
+
   .match-col {
     min-width: 0;
     gap: 8px;
   }
 
   .match-tile {
+    padding: 10px 8px;
+    min-height: 58px;
     font-size: 0.9rem;
     min-width: 0;
   }
@@ -1499,11 +1447,27 @@ tr:hover td {
     gap: 8px;
   }
 
+  .c-slot {
+    width: 56px;
+    height: 56px;
+    font-size: 1.65rem;
+  }
+
+  .c-tile {
+    width: 54px;
+    height: 54px;
+    font-size: 1.55rem;
+  }
+
   .btn {
     min-height: 40px;
   }
 
-  /* table */
+  .search-input {
+    min-width: 0;
+    width: 100%;
+  }
+
   .table-tools {
     flex-direction: column;
     align-items: stretch;
@@ -1529,7 +1493,6 @@ tr:hover td {
     font-size: 0.9rem;
   }
 
-  /* sync modal -> bottom sheet */
   .modal-backdrop {
     padding: 0;
     align-items: flex-end;
@@ -1578,5 +1541,12 @@ tr:hover td {
   .modal-footer-right {
     display: grid;
     grid-template-columns: 1fr 2fr;
+  }
+
+  .toast {
+    left: 16px;
+    right: 16px;
+    bottom: 16px;
+    text-align: center;
   }
 }

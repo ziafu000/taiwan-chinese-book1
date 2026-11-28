@@ -11,29 +11,50 @@ const { createSafeStorage, SYNC_STATUS_LABELS } = require("../js/sync.js");
 
 const appJsSource = fs.readFileSync(path.resolve(__dirname, "../js/app.js"), "utf8");
 
-function createAppSandbox() {
+function createAppSandbox(options = {}) {
   const elements = new Map();
   const spoken = [];
+  const docListeners = new Map();
+  const winListeners = new Map();
+  let viewportWidth = options.viewportWidth ?? 1024;
 
   function makeEl(id) {
-    return {
+    const classes = new Set();
+    const attrs = new Map();
+    const el = {
       id,
       innerHTML: "",
       textContent: "",
       className: "",
       value: "",
+      type: "",
       disabled: false,
       title: "",
       style: {},
       dataset: {},
+      _rect: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
       classList: {
-        add() {},
-        remove() {},
-        toggle() {}
+        add(...cls) { cls.forEach(c => classes.add(c)); },
+        remove(...cls) { cls.forEach(c => classes.delete(c)); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classes.has(c)) { classes.delete(c); return false; }
+            classes.add(c);
+            return true;
+          }
+          if (force) { classes.add(c); return true; }
+          classes.delete(c);
+          return false;
+        }
       },
+      setAttribute(name, val) { attrs.set(name, String(val)); },
+      getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+      getBoundingClientRect() { return el._rect; },
       contains() { return false; },
       focus() {}
     };
+    return el;
   }
 
   for (const id of [
@@ -41,11 +62,17 @@ function createAppSandbox() {
     "badgeGreen", "badgeRed", "badgeWhite",
     "barGreen", "barRed", "barWhite",
     "globalPinyinBtn", "globalPinyinLabel",
+    "lessonPickerWrap", "lessonPickerBtn", "lessonPopover", "lessonPopoverBackdrop",
     "lessonChecklistContainer", "lessonPickerSummary",
+    "syncModalBackdrop", "syncPinInput", "syncUrlInput", "togglePinVisBtn",
+    "syncStatusBadge", "syncNowBtn", "syncModalStatusText",
     "toast", "typingInput"
   ]) {
     elements.set(id, makeEl(id));
   }
+
+  const bodyEl = makeEl("body");
+  const documentElement = { clientWidth: viewportWidth };
 
   const storageMap = new Map();
   const safeStorage = createSafeStorage({
@@ -80,6 +107,14 @@ function createAppSandbox() {
       getVoices() { return []; },
       speak(utter) { spoken.push(utter.text); },
       onvoiceschanged: null
+    },
+    matchMedia(query) {
+      const m = /\(max-width:\s*(\d+)px\)/.exec(query);
+      return { matches: m ? viewportWidth <= Number(m[1]) : false, media: query };
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
     }
   };
 
@@ -93,11 +128,16 @@ function createAppSandbox() {
     SpeechSynthesisUtterance,
     document: {
       activeElement: null,
+      body: bodyEl,
+      documentElement,
       getElementById(id) {
         return elements.get(id) || null;
       },
       querySelectorAll() { return []; },
-      addEventListener() {}
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      }
     },
     navigator: {},
     setTimeout(fn) { return 0; },
@@ -116,7 +156,30 @@ function createAppSandbox() {
   vm.createContext(sandbox);
   vm.runInContext(appJsSource, sandbox, { filename: "app.js" });
 
-  return { sandbox, elements, spoken, queuedChanges };
+  function dispatchDocumentEvent(type, event) {
+    for (const fn of (docListeners.get(type) || [])) fn(event);
+  }
+
+  function dispatchWindowEvent(type, event) {
+    for (const fn of (winListeners.get(type) || [])) fn(event);
+  }
+
+  function setViewportWidth(width) {
+    viewportWidth = width;
+    documentElement.clientWidth = width;
+    dispatchWindowEvent("resize", {});
+  }
+
+  return {
+    sandbox,
+    elements,
+    bodyEl,
+    spoken,
+    queuedChanges,
+    dispatchDocumentEvent,
+    dispatchWindowEvent,
+    setViewportWidth
+  };
 }
 
 test("normalizeHanziVariants and speakChinese handle mixed-width parentheses such as 裡（面)", () => {
@@ -200,13 +263,151 @@ test("Typing Mode auto-green on the last remaining word keeps feedback visible u
   assert.ok(wsHtmlAfterNext.includes("Không còn từ nào"));
 });
 
-test("mobile UX contract: lesson bottom sheet, 16px inputs and scroll lock exist", () => {
-  const fs = require("node:fs");
-  const css = fs.readFileSync(require("node:path").join(__dirname, "..", "styles.css"), "utf8");
-  const html = fs.readFileSync(require("node:path").join(__dirname, "..", "index.html"), "utf8");
-  assert.match(html, /id="lessonPopoverBackdrop"/);
-  assert.match(css, /max-height: 78dvh/);
-  assert.match(css, /safe-area-inset-bottom/);
-  assert.match(css, /body\.scroll-locked/);
-  assert.match(css, /@media \(max-width: 640px\)[\s\S]*input,\s*select,[\s\S]*font-size: 16px/);
+test("overlay state contract: lesson picker and sync modal enforce scroll lock, mutual exclusivity, and keyboard isolation", () => {
+  const {
+    sandbox,
+    elements,
+    bodyEl,
+    spoken,
+    queuedChanges,
+    dispatchDocumentEvent,
+    setViewportWidth
+  } = createAppSandbox({ viewportWidth: 1024 });
+
+  const pop = elements.get("lessonPopover");
+  const popBackdrop = elements.get("lessonPopoverBackdrop");
+  const pickerBtn = elements.get("lessonPickerBtn");
+  const syncBackdrop = elements.get("syncModalBackdrop");
+
+  function makeKeyEvent(key, code = "") {
+    return {
+      key,
+      code,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; }
+    };
+  }
+
+  sandbox.switchMode("flashcard");
+  const firstCard = sandbox.getFilteredList()[0];
+  const initialStatus = firstCard.status;
+
+  sandbox.openLessonPopover();
+  assert.equal(pop.classList.contains("open"), true);
+  assert.equal(popBackdrop.classList.contains("open"), true);
+  assert.equal(pickerBtn.getAttribute("aria-expanded"), "true");
+  assert.equal(bodyEl.classList.contains("scroll-locked"), false);
+
+  const spaceEvent = makeKeyEvent(" ", "Space");
+  dispatchDocumentEvent("keydown", spaceEvent);
+  dispatchDocumentEvent("keydown", makeKeyEvent("s"));
+  dispatchDocumentEvent("keydown", makeKeyEvent("3"));
+  dispatchDocumentEvent("keydown", makeKeyEvent("ArrowRight"));
+  assert.equal(spaceEvent.defaultPrevented, false);
+  assert.equal(spoken.length, 0);
+  assert.equal(queuedChanges.length, 0);
+  assert.equal(firstCard.status, initialStatus);
+  assert.equal(elements.get("workspace").innerHTML.includes("fc-meaning"), false);
+
+  setViewportWidth(390);
+  assert.equal(bodyEl.classList.contains("scroll-locked"), true);
+
+  setViewportWidth(1024);
+  assert.equal(bodyEl.classList.contains("scroll-locked"), false);
+
+  dispatchDocumentEvent("keydown", makeKeyEvent("Escape"));
+  assert.equal(pop.classList.contains("open"), false);
+  assert.equal(popBackdrop.classList.contains("open"), false);
+  assert.equal(pickerBtn.getAttribute("aria-expanded"), "false");
+  assert.equal(bodyEl.classList.contains("scroll-locked"), false);
+
+  setViewportWidth(390);
+  sandbox.toggleLessonPopover({ stopPropagation() {} });
+  assert.equal(pop.classList.contains("open"), true);
+  assert.equal(popBackdrop.classList.contains("open"), true);
+  assert.equal(pickerBtn.getAttribute("aria-expanded"), "true");
+  assert.equal(bodyEl.classList.contains("scroll-locked"), true);
+
+  sandbox.openSyncModal();
+  assert.equal(syncBackdrop.classList.contains("open"), true);
+  assert.equal(pop.classList.contains("open"), false);
+  assert.equal(popBackdrop.classList.contains("open"), false);
+  assert.equal(pickerBtn.getAttribute("aria-expanded"), "false");
+  assert.equal(bodyEl.classList.contains("scroll-locked"), true);
+
+  setViewportWidth(1024);
+  assert.equal(bodyEl.classList.contains("scroll-locked"), true);
+
+  const syncSpaceEvent = makeKeyEvent(" ", "Space");
+  dispatchDocumentEvent("keydown", syncSpaceEvent);
+  dispatchDocumentEvent("keydown", makeKeyEvent("3"));
+  assert.equal(syncSpaceEvent.defaultPrevented, false);
+  assert.equal(queuedChanges.length, 0);
+
+  dispatchDocumentEvent("keydown", makeKeyEvent("Escape"));
+  assert.equal(syncBackdrop.classList.contains("open"), false);
+  assert.equal(bodyEl.classList.contains("scroll-locked"), false);
+
+  sandbox.openSyncModal();
+  sandbox.openLessonPopover();
+  assert.equal(syncBackdrop.classList.contains("open"), false);
+  assert.equal(pop.classList.contains("open"), true);
+  assert.equal(bodyEl.classList.contains("scroll-locked"), false);
+
+  sandbox.toggleLessonPopover({ stopPropagation() {} });
+  assert.equal(pop.classList.contains("open"), false);
+
+  const activeSpaceEvent = makeKeyEvent(" ", "Space");
+  dispatchDocumentEvent("keydown", activeSpaceEvent);
+  assert.equal(activeSpaceEvent.defaultPrevented, true);
+  assert.equal(elements.get("workspace").innerHTML.includes("fc-meaning"), true);
+});
+
+test("clampLessonPopover keeps desktop popover within 8px viewport bounds and clears transform on mobile or close", () => {
+  const { sandbox, elements, setViewportWidth } = createAppSandbox({ viewportWidth: 800 });
+  const pop = elements.get("lessonPopover");
+
+  function parseTranslateX(transform) {
+    if (!transform) return 0;
+    const match = /^translateX\((-?\d+)px\)$/.exec(transform);
+    assert.ok(match, `Unexpected transform format: ${transform}`);
+    return Number(match[1]);
+  }
+
+  pop._rect = { left: -24, right: 416, top: 60, bottom: 380, width: 440, height: 320 };
+  sandbox.openLessonPopover();
+  let dx = parseTranslateX(pop.style.transform);
+  assert.ok(pop._rect.left + dx >= 8 && pop._rect.right + dx <= 800 - 8);
+  assert.equal(dx, 32);
+
+  pop._rect = { left: 420, right: 860, top: 60, bottom: 380, width: 440, height: 320 };
+  sandbox.clampLessonPopover();
+  dx = parseTranslateX(pop.style.transform);
+  assert.ok(pop._rect.left + dx >= 8 && pop._rect.right + dx <= 800 - 8);
+  assert.equal(dx, -68);
+
+  pop._rect = { left: 7.4, right: 447.4, top: 60, bottom: 380, width: 440, height: 320 };
+  sandbox.clampLessonPopover();
+  dx = parseTranslateX(pop.style.transform);
+  assert.ok(pop._rect.left + dx >= 8 && pop._rect.right + dx <= 800 - 8);
+
+  pop._rect = { left: 100, right: 540, top: 60, bottom: 380, width: 440, height: 320 };
+  sandbox.clampLessonPopover();
+  assert.equal(pop.style.transform, "");
+
+  pop._rect = { left: -30, right: 410, top: 60, bottom: 380, width: 440, height: 320 };
+  sandbox.clampLessonPopover();
+  assert.notEqual(pop.style.transform, "");
+
+  setViewportWidth(390);
+  assert.equal(pop.style.transform, "");
+
+  setViewportWidth(800);
+  assert.notEqual(pop.style.transform, "");
+
+  sandbox.closeLessonPopover();
+  assert.equal(pop.style.transform, "");
+
+  sandbox.clampLessonPopover();
+  assert.equal(pop.style.transform, "");
 });

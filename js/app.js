@@ -251,9 +251,10 @@ function openSyncModal() {
     meta: CloudSync.getMeta()
   });
 
+  closeLessonPopover();
   syncModalOpen = true;
   backdrop.classList.add("open");
-  document.body.classList.add("scroll-locked");
+  updateBodyScrollLock();
   setTimeout(() => pinInput.focus(), 30);
 }
 
@@ -261,10 +262,7 @@ function closeSyncModal() {
   const backdrop = document.getElementById("syncModalBackdrop");
   if (backdrop) backdrop.classList.remove("open");
   syncModalOpen = false;
-  const lp = document.getElementById("lessonPopover");
-  if (!(lp && lp.classList.contains("open") && isMobileViewport())) {
-    document.body.classList.remove("scroll-locked");
-  }
+  updateBodyScrollLock();
 }
 
 function onSyncBackdropClick(e) {
@@ -367,7 +365,17 @@ function updatePinyinToggleUI() {
 
 // Multi-select Lesson Checklist Logic
 function isMobileViewport() {
-  return window.matchMedia("(max-width: 640px)").matches;
+  return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 640px)").matches;
+}
+
+function isLessonPopoverOpen() {
+  const pop = document.getElementById("lessonPopover");
+  return Boolean(pop && pop.classList.contains("open"));
+}
+
+function updateBodyScrollLock() {
+  if (!document.body || !document.body.classList) return;
+  document.body.classList.toggle("scroll-locked", Boolean(syncModalOpen || (isLessonPopoverOpen() && isMobileViewport())));
 }
 
 function clampLessonPopover() {
@@ -378,9 +386,9 @@ function clampLessonPopover() {
   const r = pop.getBoundingClientRect();
   const vw = document.documentElement.clientWidth;
   let dx = 0;
-  if (r.left < 8) dx = 8 - r.left;
-  else if (r.right > vw - 8) dx = vw - 8 - r.right;
-  if (dx) pop.style.transform = `translateX(${Math.round(dx)}px)`;
+  if (r.left < 8) dx = Math.ceil(8 - r.left);
+  else if (r.right > vw - 8) dx = Math.floor(vw - 8 - r.right);
+  if (dx) pop.style.transform = `translateX(${dx}px)`;
 }
 
 function openLessonPopover() {
@@ -388,10 +396,11 @@ function openLessonPopover() {
   const bd = document.getElementById("lessonPopoverBackdrop");
   const btn = document.getElementById("lessonPickerBtn");
   if (!pop) return;
+  if (syncModalOpen) closeSyncModal();
   pop.classList.add("open");
   if (bd) bd.classList.add("open");
   if (btn) btn.setAttribute("aria-expanded", "true");
-  document.body.classList.toggle("scroll-locked", isMobileViewport());
+  updateBodyScrollLock();
   clampLessonPopover();
 }
 
@@ -402,11 +411,11 @@ function closeLessonPopover() {
   if (pop) { pop.classList.remove("open"); pop.style.transform = ""; }
   if (bd) bd.classList.remove("open");
   if (btn) btn.setAttribute("aria-expanded", "false");
-  if (!syncModalOpen) document.body.classList.remove("scroll-locked");
+  updateBodyScrollLock();
 }
 
 function toggleLessonPopover(e) {
-  e.stopPropagation();
+  if (e && typeof e.stopPropagation === "function") e.stopPropagation();
   const pop = document.getElementById("lessonPopover");
   if (!pop) return;
   if (pop.classList.contains("open")) closeLessonPopover();
@@ -415,16 +424,14 @@ function toggleLessonPopover(e) {
 
 document.addEventListener("click", (e) => {
   const wrap = document.getElementById("lessonPickerWrap");
-  const pop = document.getElementById("lessonPopover");
-  if (wrap && pop && pop.classList.contains("open") && !wrap.contains(e.target)) {
+  if (wrap && isLessonPopoverOpen() && !wrap.contains(e.target)) {
     closeLessonPopover();
   }
 });
 
 if (typeof window.addEventListener === "function") window.addEventListener("resize", () => {
-  const pop = document.getElementById("lessonPopover");
-  if (pop && pop.classList.contains("open")) {
-    document.body.classList.toggle("scroll-locked", isMobileViewport());
+  updateBodyScrollLock();
+  if (isLessonPopoverOpen()) {
     clampLessonPopover();
   }
 });
@@ -682,8 +689,10 @@ function renderFlashcard(ws, list) {
       </div>
 
       <div class="fc-stage" onclick="toggleFlashcardFlip(${card.id})">
-        <span class="fc-lesson-tag">${escapeHtml(card.lesson)}</span>
-        ${statusBadgeHTML(card.status)}
+        <div class="fc-stage-tags">
+          <span class="fc-lesson-tag">${escapeHtml(card.lesson)}</span>
+          ${statusBadgeHTML(card.status)}
+        </div>
 
         <div class="fc-hanzi trad-font">${escapeHtml(card.trad)}</div>
         ${(fcFlipped || showPinyin) ? `<div class="fc-pinyin">${escapeHtml(card.pinyin)}</div>` : ""}
@@ -758,7 +767,7 @@ function renderTyping(ws, list) {
   `;
   setTimeout(() => {
     const inp = document.getElementById("typingInput");
-    if (inp && !syncModalOpen) inp.focus();
+    if (inp && !syncModalOpen && !isLessonPopoverOpen()) inp.focus();
   }, 30);
 }
 
@@ -1209,7 +1218,7 @@ function renderListen(ws, list) {
   if (listenSubMode === "dictation" && !listenFeedback) {
     setTimeout(() => {
       const inp = document.getElementById("listenDictationInput");
-      if (inp && !syncModalOpen) inp.focus();
+      if (inp && !syncModalOpen && !isLessonPopoverOpen()) inp.focus();
     }, 40);
   }
 }
@@ -1615,9 +1624,8 @@ function resetAllProgress() {
 
 // Keyboard shortcuts for Flashcard mode & Modal Escape
 document.addEventListener("keydown", e => {
-  const lessonPop = document.getElementById("lessonPopover");
-  if (e.key === "Escape" && lessonPop && lessonPop.classList.contains("open")) {
-    closeLessonPopover();
+  if (isLessonPopoverOpen()) {
+    if (e.key === "Escape") closeLessonPopover();
     return;
   }
   if (syncModalOpen) {
