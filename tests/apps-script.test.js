@@ -10,6 +10,7 @@ const codeGsPath = path.resolve(__dirname, "../apps-script/Code.gs");
 const codeGsSource = fs.readFileSync(codeGsPath, "utf8");
 
 function createMockGasEnv({ syncPin = "TESTPIN123" } = {}) {
+  let currentSyncPin = syncPin;
   const sheets = new Map();
   let lockAcquiredCount = 0;
   let lockReleasedCount = 0;
@@ -147,7 +148,7 @@ function createMockGasEnv({ syncPin = "TESTPIN123" } = {}) {
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty(key) {
-          return key === "SYNC_PIN" ? syncPin : null;
+          return key === "SYNC_PIN" ? currentSyncPin : null;
         }
       })
     },
@@ -184,6 +185,9 @@ function createMockGasEnv({ syncPin = "TESTPIN123" } = {}) {
   return {
     sandbox,
     sheets,
+    setSyncPin: (nextPin) => {
+      currentSyncPin = nextPin;
+    },
     getStats: () => ({
       lockAcquiredCount,
       lockReleasedCount,
@@ -302,4 +306,152 @@ test("Code.gs seedInitial, pull, batch patch, and replaceAll work cleanly withou
   assert.equal(sheets.get("tổng hợp")._getMutated(), false);
   assert.deepEqual(sheets.get("Sheet1")._grid, [["Original", "Data"]]);
   assert.deepEqual(sheets.get("tổng hợp")._grid, [["Tổng hợp", "Gốc"]]);
+});
+
+test("Code.gs reads SYNC_PIN strictly from ScriptProperties with no hardcoded fallback and honors dynamic rotation", () => {
+  const { sandbox, setSyncPin } = createMockGasEnv({ syncPin: null });
+
+  for (const emptyProp of [null, "", "   "]) {
+    setSyncPin(emptyProp);
+    for (const candidate of [undefined, null, "", "TESTPIN123", "1234", "SYNC_PIN"]) {
+      const getRes = JSON.parse(sandbox.doGet({
+        parameter: { action: "pull", token: candidate }
+      }).getContent());
+      assert.deepEqual(getRes, { ok: false, error: "UNAUTHORIZED" });
+
+      const postRes = JSON.parse(sandbox.doPost({
+        postData: { contents: JSON.stringify({ action: "patch", token: candidate, changes: { "1": "green" } }) }
+      }).getContent());
+      assert.deepEqual(postRes, { ok: false, error: "UNAUTHORIZED" });
+    }
+  }
+
+  setSyncPin("PIN_ALPHA");
+  assert.equal(
+    JSON.parse(sandbox.doGet({ parameter: { action: "pull", token: "PIN_ALPHA" } }).getContent()).ok,
+    true
+  );
+  assert.deepEqual(
+    JSON.parse(sandbox.doGet({ parameter: { action: "pull", token: "PIN_BETA" } }).getContent()),
+    { ok: false, error: "UNAUTHORIZED" }
+  );
+
+  setSyncPin("PIN_BETA");
+  assert.deepEqual(
+    JSON.parse(sandbox.doGet({ parameter: { action: "pull", token: "PIN_ALPHA" } }).getContent()),
+    { ok: false, error: "UNAUTHORIZED" }
+  );
+  assert.equal(
+    JSON.parse(sandbox.doGet({ parameter: { action: "pull", token: "PIN_BETA" } }).getContent()).ok,
+    true
+  );
+  assert.deepEqual(
+    JSON.parse(sandbox.doPost({
+      postData: { contents: JSON.stringify({ action: "patch", token: "PIN_ALPHA", changes: {} }) }
+    }).getContent()),
+    { ok: false, error: "UNAUTHORIZED" }
+  );
+  assert.equal(
+    JSON.parse(sandbox.doPost({
+      postData: { contents: JSON.stringify({ action: "patch", token: "PIN_BETA", changes: {} }) }
+    }).getContent()).ok,
+    true
+  );
+});
+
+test("Code.gs doPost parses JSON, authenticates, and validates action before acquiring ScriptLock", () => {
+  const { sandbox, getStats } = createMockGasEnv({ syncPin: "SECRET" });
+
+  const badJson = JSON.parse(sandbox.doPost({
+    postData: { contents: "{not-valid-json" }
+  }).getContent());
+  assert.deepEqual(badJson, { ok: false, error: "INVALID_JSON" });
+
+  const arrayBody = JSON.parse(sandbox.doPost({
+    postData: { contents: "[]" }
+  }).getContent());
+  assert.deepEqual(arrayBody, { ok: false, error: "UNAUTHORIZED" });
+
+  const wrongToken = JSON.parse(sandbox.doPost({
+    postData: { contents: JSON.stringify({ action: "patch", token: "NOPE", changes: {} }) }
+  }).getContent());
+  assert.deepEqual(wrongToken, { ok: false, error: "UNAUTHORIZED" });
+
+  const badAction = JSON.parse(sandbox.doPost({
+    postData: { contents: JSON.stringify({ action: "dropDatabase", token: "SECRET" }) }
+  }).getContent());
+  assert.deepEqual(badAction, { ok: false, error: "INVALID_ACTION" });
+
+  const stats = getStats();
+  assert.equal(stats.lockAcquiredCount, 0);
+  assert.equal(stats.lockReleasedCount, 0);
+});
+
+test("Code.gs rejects prototype-inherited status names and array prefs across all handlers", () => {
+  const { sandbox, sheets } = createMockGasEnv({ syncPin: "PIN99" });
+
+  const seedRes = JSON.parse(sandbox.doPost({
+    postData: {
+      contents: JSON.stringify({
+        action: "seedInitial",
+        token: "PIN99",
+        rows: [
+          { id: 1, trad: "零", simp: "零", pinyin: "líng", meaning: "0", lesson: "L1", status: "green" },
+          { id: 2, trad: "一", simp: "一", pinyin: "yī", meaning: "1", lesson: "L1", status: "toString" },
+          { id: 3, trad: "二", simp: "二", pinyin: "èr", meaning: "2", lesson: "L1", status: "constructor" }
+        ],
+        prefs: ["not", "a", "plain", "object"]
+      })
+    }
+  }).getContent());
+  assert.equal(seedRes.ok, true);
+  assert.deepEqual(seedRes.counts, { green: 1, red: 0, white: 2 });
+
+  const savePrefsRes = JSON.parse(sandbox.doPost({
+    postData: {
+      contents: JSON.stringify({
+        action: "patch",
+        token: "PIN99",
+        changes: {},
+        prefs: { showPinyin: false, selectedLessons: ["L1"] }
+      })
+    }
+  }).getContent());
+  assert.equal(savePrefsRes.ok, true);
+
+  const patchRes = JSON.parse(sandbox.doPost({
+    postData: {
+      contents: JSON.stringify({
+        action: "patch",
+        token: "PIN99",
+        changes: { "1": "toString", "2": "constructor" },
+        prefs: ["bad-array-prefs"]
+      })
+    }
+  }).getContent());
+  assert.equal(patchRes.ok, true);
+  assert.equal(patchRes.updatedCount, 0);
+
+  const replaceRes = JSON.parse(sandbox.doPost({
+    postData: {
+      contents: JSON.stringify({
+        action: "replaceAll",
+        token: "PIN99",
+        progress: { "1": "toString", "2": "red" },
+        prefs: ["bad-array-prefs"]
+      })
+    }
+  }).getContent());
+  assert.equal(replaceRes.ok, true);
+  assert.deepEqual(replaceRes.counts, { green: 1, red: 1, white: 1 });
+
+  // Inject a corrupted status into sheet directly to test readProgressMap_
+  sheets.get("sync_progress")._grid[3][6] = "toString";
+  const pullRes = JSON.parse(sandbox.doGet({
+    parameter: { action: "pull", token: "PIN99" }
+  }).getContent());
+  assert.equal(pullRes.ok, true);
+  assert.deepEqual(pullRes.progress, { "1": "green", "2": "red" });
+  assert.deepEqual(pullRes.counts, { green: 1, red: 1, white: 0 });
+  assert.deepEqual(pullRes.prefs, { showPinyin: false, selectedLessons: ["L1"] });
 });

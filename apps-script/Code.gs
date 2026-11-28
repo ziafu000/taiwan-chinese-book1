@@ -77,12 +77,9 @@ function doGet(e) {
  * - { action: 'seedInitial', token, rows: [{id, trad, simp, pinyin, meaning, lesson, status}], prefs?: {...} }
  */
 function doPost(e) {
-  const lock = LockService.getScriptLock();
+  let lock = null;
   let lockAcquired = false;
   try {
-    lock.waitLock(10000);
-    lockAcquired = true;
-
     const rawBody = (e && e.postData && typeof e.postData.contents === 'string') ? e.postData.contents : '';
     let payload;
     try {
@@ -91,11 +88,19 @@ function doPost(e) {
       return jsonResponse_({ ok: false, error: 'INVALID_JSON' });
     }
 
-    if (!payload || typeof payload !== 'object' || !isAuthorized_(payload.token)) {
+    if (!isPlainObject_(payload) || !isAuthorized_(payload.token)) {
       return jsonResponse_({ ok: false, error: 'UNAUTHORIZED' });
     }
 
     const action = payload.action;
+    if (action !== 'patch' && action !== 'replaceAll' && action !== 'seedInitial') {
+      return jsonResponse_({ ok: false, error: 'INVALID_ACTION' });
+    }
+
+    lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    lockAcquired = true;
+
     const ss = getSpreadsheet_();
     const { progressSheet, metaSheet } = ensureSyncSheets_(ss);
 
@@ -105,11 +110,7 @@ function doPost(e) {
     if (action === 'replaceAll') {
       return jsonResponse_(handleReplaceAll_(progressSheet, metaSheet, payload));
     }
-    if (action === 'seedInitial') {
-      return jsonResponse_(handleSeedInitial_(ss, progressSheet, metaSheet, payload));
-    }
-
-    return jsonResponse_({ ok: false, error: 'INVALID_ACTION' });
+    return jsonResponse_(handleSeedInitial_(ss, progressSheet, metaSheet, payload));
   } catch (err) {
     return jsonResponse_({
       ok: false,
@@ -117,10 +118,18 @@ function doPost(e) {
       message: String(err && err.message ? err.message : err)
     });
   } finally {
-    if (lockAcquired) {
+    if (lockAcquired && lock) {
       lock.releaseLock();
     }
   }
+}
+
+function isValidStatus_(value) {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(VALID_STATUSES, value);
+}
+
+function isPlainObject_(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
 function getSpreadsheet_() {
@@ -222,7 +231,7 @@ function readProgressMap_(progressSheet) {
   for (let i = 0; i < values.length; i++) {
     const id = String(values[i][0]).trim();
     const st = String(values[i][6]).trim();
-    if (id && VALID_STATUSES[st]) {
+    if (id && isValidStatus_(st)) {
       progress[id] = st;
       counts[st]++;
     }
@@ -233,7 +242,7 @@ function readProgressMap_(progressSheet) {
 
 function readMeta_(metaSheet) {
   const lastRow = metaSheet.getLastRow();
-  const map = {};
+  const map = Object.create(null);
   if (lastRow > 1) {
     const values = metaSheet.getRange(2, 1, lastRow - 1, 2).getValues();
     for (let i = 0; i < values.length; i++) {
@@ -247,7 +256,7 @@ function readMeta_(metaSheet) {
   if (map.prefs_json && typeof map.prefs_json === 'string') {
     try {
       const parsed = JSON.parse(map.prefs_json);
-      if (parsed && typeof parsed === 'object') prefs = parsed;
+      if (isPlainObject_(parsed)) prefs = parsed;
     } catch (e) {
       prefs = {};
     }
@@ -272,8 +281,8 @@ function writeMeta_(metaSheet, revision, updatedAt, prefsObj) {
 }
 
 function handlePatch_(progressSheet, metaSheet, payload) {
-  const changes = (payload.changes && typeof payload.changes === 'object') ? payload.changes : {};
-  const hasPrefs = Boolean(payload.prefs && typeof payload.prefs === 'object');
+  const changes = isPlainObject_(payload.changes) ? payload.changes : {};
+  const hasPrefs = isPlainObject_(payload.prefs);
   const nowIso = new Date().toISOString();
   const lastRow = progressSheet.getLastRow();
   let updatedCount = 0;
@@ -288,8 +297,8 @@ function handlePatch_(progressSheet, metaSheet, payload) {
       const id = String(rows[i][0]).trim();
       const curStatus = rows[i][6];
       const curTime = rows[i][7];
-      const nextStatus = changes[id];
-      if (nextStatus && VALID_STATUSES[nextStatus]) {
+      const nextStatus = Object.prototype.hasOwnProperty.call(changes, id) ? changes[id] : null;
+      if (isValidStatus_(nextStatus)) {
         statusAndTime[i] = [nextStatus, nowIso];
         updatedCount++;
       } else {
@@ -320,8 +329,8 @@ function handlePatch_(progressSheet, metaSheet, payload) {
 }
 
 function handleReplaceAll_(progressSheet, metaSheet, payload) {
-  const incoming = (payload.progress && typeof payload.progress === 'object') ? payload.progress : {};
-  const hasPrefs = Boolean(payload.prefs && typeof payload.prefs === 'object');
+  const incoming = isPlainObject_(payload.progress) ? payload.progress : {};
+  const hasPrefs = isPlainObject_(payload.prefs);
   const nowIso = new Date().toISOString();
   const lastRow = progressSheet.getLastRow();
   const counts = { green: 0, red: 0, white: 0 };
@@ -333,11 +342,11 @@ function handleReplaceAll_(progressSheet, metaSheet, payload) {
 
     for (let i = 0; i < rowCount; i++) {
       const id = String(rows[i][0]).trim();
-      const candidate = incoming[id];
+      const candidate = Object.prototype.hasOwnProperty.call(incoming, id) ? incoming[id] : null;
       const existing = String(rows[i][6]).trim();
-      const finalStatus = VALID_STATUSES[candidate]
+      const finalStatus = isValidStatus_(candidate)
         ? candidate
-        : (VALID_STATUSES[existing] ? existing : 'white');
+        : (isValidStatus_(existing) ? existing : 'white');
       statusAndTime[i] = [finalStatus, nowIso];
       counts[finalStatus]++;
     }
@@ -368,8 +377,8 @@ function handleSeedInitial_(ss, progressSheet, metaSheet, payload) {
   const matrix = [PROGRESS_HEADERS];
 
   for (let i = 0; i < payload.rows.length; i++) {
-    const r = payload.rows[i] || {};
-    const st = VALID_STATUSES[r.status] ? r.status : 'white';
+    const r = isPlainObject_(payload.rows[i]) ? payload.rows[i] : {};
+    const st = isValidStatus_(r.status) ? r.status : 'white';
     counts[st]++;
     matrix.push([
       r.id,
@@ -392,7 +401,7 @@ function handleSeedInitial_(ss, progressSheet, metaSheet, payload) {
 
   const meta = readMeta_(metaSheet);
   const nextRevision = Math.max(1, meta.revision + 1);
-  const nextPrefs = (payload.prefs && typeof payload.prefs === 'object') ? payload.prefs : meta.prefs;
+  const nextPrefs = isPlainObject_(payload.prefs) ? payload.prefs : meta.prefs;
   writeMeta_(metaSheet, nextRevision, nowIso, nextPrefs);
 
   const untouchedSheets = ss.getSheets()

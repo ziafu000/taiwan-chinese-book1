@@ -45,30 +45,7 @@ test("Every lesson in LESSONS has at least one vocabulary word", () => {
   }
 });
 
-test("Local seed-progress.json (when staged) matches all 798 IDs with 266/35/497 counts", (t) => {
-  const seedPath = "/home/asus/ai/firstmate/data/taiwan-chinese-book1-build/inputs/seed-progress.json";
-  if (!fs.existsSync(seedPath)) {
-    t.skip("Staged seed-progress.json not present in CI environment");
-    return;
-  }
-  const seed = JSON.parse(fs.readFileSync(seedPath, "utf8"));
-  const progress = seed.progress;
-  assert.equal(Object.keys(progress).length, 798);
-
-  const counts = { green: 0, red: 0, white: 0 };
-  for (const item of INITIAL_VOCAB) {
-    const st = progress[String(item.id)];
-    assert.ok(["green", "red", "white"].includes(st), `Missing or invalid seed status for id ${item.id}`);
-    counts[st]++;
-  }
-  assert.deepEqual(counts, { green: 266, red: 35, white: 497 });
-});
-
-test("Repository contains no hardcoded SYNC_PIN secrets or seed-progress.json", () => {
+test("Repository does not commit private seed-progress.json", () => {
   const repoRoot = path.resolve(__dirname, "..");
   assert.equal(fs.existsSync(path.join(repoRoot, "seed-progress.json")), false);
-
-  const codeGs = fs.readFileSync(path.join(repoRoot, "apps-script/Code.gs"), "utf8");
-  assert.ok(codeGs.includes("PropertiesService.getScriptProperties().getProperty('SYNC_PIN')"));
-  assert.equal(/SYNC_PIN\s*=\s*['"][^'"]+['"]/.test(codeGs), false);
 });

@@ -95,7 +95,9 @@ function init() {
   }
   vocab = INITIAL_VOCAB.map(item => ({
     ...item,
-    status: VALID_STATUS_SET.has(savedMap[item.id]) ? savedMap[item.id] : item.initialStatus
+    status: (Object.prototype.hasOwnProperty.call(savedMap, item.id) && VALID_STATUS_SET.has(savedMap[item.id]))
+      ? savedMap[item.id]
+      : item.initialStatus
   }));
 
   const savedPrefs = SafeStorage.getItem(PREFS_KEY);
@@ -151,9 +153,10 @@ function applyRemoteSyncData(remote) {
   if (!remote || remote.skippedBecausePending) return;
   let progressChanged = false;
 
-  if (remote.progress && typeof remote.progress === "object") {
+  if (remote.progress && typeof remote.progress === "object" && !Array.isArray(remote.progress)) {
     vocab.forEach(v => {
-      const remoteStatus = remote.progress[String(v.id)];
+      const key = String(v.id);
+      const remoteStatus = Object.prototype.hasOwnProperty.call(remote.progress, key) ? remote.progress[key] : null;
       if (VALID_STATUS_SET.has(remoteStatus) && v.status !== remoteStatus) {
         v.status = remoteStatus;
         progressChanged = true;
@@ -162,7 +165,7 @@ function applyRemoteSyncData(remote) {
   }
 
   let prefsChanged = false;
-  if (remote.prefs && typeof remote.prefs === "object") {
+  if (remote.prefs && typeof remote.prefs === "object" && !Array.isArray(remote.prefs)) {
     if (typeof remote.prefs.showPinyin === "boolean" && remote.prefs.showPinyin !== showPinyin) {
       showPinyin = remote.prefs.showPinyin;
       prefsChanged = true;
@@ -449,7 +452,7 @@ function speakChinese(text, rate = 0.92) {
     return;
   }
   window.speechSynthesis.cancel();
-  const cleanText = String(text || "").split("/")[0].replace(/（.*?）|\(.*?\)|…+/g, "").trim();
+  const cleanText = String(text || "").split("/")[0].replace(/[（(].*?[）)]|…+/g, "").trim();
   if (!cleanText) return;
   const utter = new SpeechSynthesisUtterance(cleanText);
   const voices = window.speechSynthesis.getVoices();
@@ -655,14 +658,18 @@ function renderFlashcard(ws, list) {
 // 2. TYPING MODE (Gõ chữ Hán)
 // ==========================================
 function renderTyping(ws, list) {
-  if (list.length === 0) return emptyStateHTML(ws);
-  if (typingIndex >= list.length) typingIndex = 0;
-  const item = list[typingIndex];
+  const lockedFeedbackItem = (typingFeedback && typingFeedback.ok && typingFeedback.item) ? typingFeedback.item : null;
+  if (list.length === 0 && !lockedFeedbackItem) return emptyStateHTML(ws);
+  if (!lockedFeedbackItem && list.length > 0 && typingIndex >= list.length) typingIndex = 0;
+  const item = lockedFeedbackItem || list[typingIndex];
+  const fbItem = (typingFeedback && typingFeedback.item) || item;
+  const totalCount = (lockedFeedbackItem && typingFeedback.removedFromList) ? list.length + 1 : list.length;
+  const displayIdx = Math.min(typingIndex + 1, totalCount);
 
   ws.innerHTML = `
     <div class="card-box">
       <div class="fc-topbar">
-        <div>Câu <strong>${typingIndex + 1}</strong> / <strong>${list.length}</strong> • ${escapeHtml(item.lesson)}</div>
+        <div>Câu <strong>${displayIdx}</strong> / <strong>${totalCount}</strong> • ${escapeHtml(item.lesson)}</div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button class="btn" type="button" onclick="typingAutoGreen = !typingAutoGreen; render();">
             ${typingAutoGreen ? "✅ Gõ đúng → Tự tô Xanh" : "⏸️ Giữ nguyên màu"}
@@ -688,7 +695,7 @@ function renderTyping(ws, list) {
         ${typingFeedback ? `
           <div class="feedback-box ${typingFeedback.ok ? "fb-ok" : "fb-err"}">
             <div style="font-size:1.05rem;">${escapeHtml(typingFeedback.title)}</div>
-            <div class="trad-font" style="font-size:1.5rem; margin:6px 0;">${escapeHtml(item.trad)} <span style="font-size:1rem; font-weight:500;">(${escapeHtml(item.simp)})</span> — ${escapeHtml(item.pinyin)}</div>
+            <div class="trad-font" style="font-size:1.5rem; margin:6px 0;">${escapeHtml(fbItem.trad)} <span style="font-size:1rem; font-weight:500;">(${escapeHtml(fbItem.simp)})</span> — ${escapeHtml(fbItem.pinyin)}</div>
             <button class="btn" type="button" style="margin-top:8px;" onclick="nextTyping()">Câu tiếp theo ➡️</button>
           </div>
         ` : ""}
@@ -708,24 +715,25 @@ function normalizeHanziVariants(str) {
     const clean = p.trim();
     if (!clean) return;
     variants.add(clean.replace(/[（）()]/g, ""));
-    variants.add(clean.replace(/（.*?）|\(.*?\)/g, "").trim());
+    variants.add(clean.replace(/[（(].*?[）)]/g, "").trim());
   });
   return Array.from(variants).filter(Boolean);
 }
 
 function checkTypingAnswer() {
+  if (typingFeedback && typingFeedback.ok) {
+    nextTyping();
+    return;
+  }
+
   const list = getFilteredList();
   if (!list.length) return;
+  if (typingIndex >= list.length) typingIndex = 0;
   const item = list[typingIndex];
   const inp = document.getElementById("typingInput");
   if (!inp) return;
   const ans = inp.value.trim();
   if (!ans) return;
-
-  if (typingFeedback && typingFeedback.ok) {
-    nextTyping();
-    return;
-  }
 
   const validSet = new Set([
     ...normalizeHanziVariants(item.trad),
@@ -736,31 +744,44 @@ function checkTypingAnswer() {
   speakChinese(item.trad);
 
   if (isCorrect) {
-    typingFeedback = {
-      ok: true,
-      title: typingAutoGreen ? "🎉 Chính xác! Đã tự động chuyển sang 🟢 Xanh!" : "🎉 Chính xác!"
-    };
-    if (typingAutoGreen && item.status !== "green") {
+    const didAutoGreen = typingAutoGreen && item.status !== "green";
+    if (didAutoGreen) {
       item.status = "green";
       saveProgress();
       if (typeof CloudSync !== "undefined" && CloudSync) {
         CloudSync.queueChange(item.id, "green");
       }
     }
+    const removedFromList = !getFilteredList().some(v => v.id === item.id);
+    typingFeedback = {
+      ok: true,
+      title: didAutoGreen ? "🎉 Chính xác! Đã tự động chuyển sang 🟢 Xanh!" : "🎉 Chính xác!",
+      item,
+      removedFromList
+    };
   } else {
     typingFeedback = {
       ok: false,
-      title: `❌ Chưa khớp (Bạn gõ: "${ans}"). Đáp án đúng là:`
+      title: `❌ Chưa khớp (Bạn gõ: "${ans}"). Đáp án đúng là:`,
+      item,
+      removedFromList: false
     };
   }
   render();
 }
 
 function nextTyping() {
-  const list = getFilteredList();
+  const wasRemoved = Boolean(typingFeedback && typingFeedback.removedFromList);
   typingFeedback = null;
+  const list = getFilteredList();
   if (list.length > 0) {
-    typingIndex = (typingIndex + 1) % list.length;
+    if (wasRemoved) {
+      if (typingIndex >= list.length) typingIndex = 0;
+    } else {
+      typingIndex = (typingIndex + 1) % list.length;
+    }
+  } else {
+    typingIndex = 0;
   }
   render();
 }
@@ -1501,10 +1522,10 @@ function importProgressJSON(e) {
     try {
       const parsed = JSON.parse(ev.target.result);
       const map = parsed.progress || parsed;
-      if (!map || typeof map !== "object") throw new Error("INVALID");
+      if (!map || typeof map !== "object" || Array.isArray(map)) throw new Error("INVALID");
       let applied = 0;
       vocab.forEach(v => {
-        if (map[v.id] && VALID_STATUS_SET.has(map[v.id])) {
+        if (Object.prototype.hasOwnProperty.call(map, v.id) && VALID_STATUS_SET.has(map[v.id])) {
           v.status = map[v.id];
           applied++;
         }

@@ -89,6 +89,18 @@
     };
   }
 
+  function isPlainObject(val) {
+    return Boolean(val && typeof val === "object" && !Array.isArray(val));
+  }
+
+  function normalizePrefs(raw) {
+    if (!isPlainObject(raw)) return null;
+    return {
+      showPinyin: Boolean(raw.showPinyin),
+      selectedLessons: Array.isArray(raw.selectedLessons) ? [...raw.selectedLessons] : []
+    };
+  }
+
   function createEmptyPending() {
     return {
       changes: {},
@@ -99,9 +111,9 @@
 
   function normalizePending(raw) {
     const out = createEmptyPending();
-    if (!raw || typeof raw !== "object") return out;
+    if (!isPlainObject(raw)) return out;
 
-    if (raw.changes && typeof raw.changes === "object") {
+    if (isPlainObject(raw.changes)) {
       Object.keys(raw.changes).forEach(k => {
         const st = raw.changes[k];
         if (VALID_STATUSES.has(st)) {
@@ -110,11 +122,9 @@
       });
     }
 
-    if (raw.prefs && typeof raw.prefs === "object") {
-      out.prefs = raw.prefs;
-    }
+    out.prefs = normalizePrefs(raw.prefs);
 
-    if (raw.replaceAll && typeof raw.replaceAll === "object" && raw.replaceAll.progress && typeof raw.replaceAll.progress === "object") {
+    if (isPlainObject(raw.replaceAll) && isPlainObject(raw.replaceAll.progress)) {
       const cleanProgress = {};
       Object.keys(raw.replaceAll.progress).forEach(k => {
         const st = raw.replaceAll.progress[k];
@@ -124,7 +134,7 @@
       });
       out.replaceAll = {
         progress: cleanProgress,
-        prefs: raw.replaceAll.prefs && typeof raw.replaceAll.prefs === "object" ? raw.replaceAll.prefs : null
+        prefs: normalizePrefs(raw.replaceAll.prefs)
       };
     }
 
@@ -315,7 +325,7 @@
     }
 
     function queueChanges(changesMap) {
-      if (!changesMap || typeof changesMap !== "object") return;
+      if (!isPlainObject(changesMap)) return;
       let added = 0;
       Object.keys(changesMap).forEach(rawId => {
         const st = changesMap[rawId];
@@ -341,12 +351,9 @@
     }
 
     function queuePrefs(prefs) {
-      if (!prefs || typeof prefs !== "object") return;
+      const cleanPrefs = normalizePrefs(prefs);
+      if (!cleanPrefs) return;
       mutationSeq++;
-      const cleanPrefs = {
-        showPinyin: Boolean(prefs.showPinyin),
-        selectedLessons: Array.isArray(prefs.selectedLessons) ? [...prefs.selectedLessons] : []
-      };
       if (pending.replaceAll && !inFlightFlush) {
         pending.replaceAll.prefs = cleanPrefs;
         replaceAllSeq = mutationSeq;
@@ -359,7 +366,7 @@
     }
 
     function replaceAll(progressMap, prefs) {
-      if (!progressMap || typeof progressMap !== "object") {
+      if (!isPlainObject(progressMap)) {
         return Promise.resolve({ ok: false, error: "INVALID_PROGRESS" });
       }
       const cleanProgress = {};
@@ -369,10 +376,7 @@
           cleanProgress[String(rawId)] = st;
         }
       });
-      const cleanPrefs = prefs && typeof prefs === "object" ? {
-        showPinyin: Boolean(prefs.showPinyin),
-        selectedLessons: Array.isArray(prefs.selectedLessons) ? [...prefs.selectedLessons] : []
-      } : null;
+      const cleanPrefs = normalizePrefs(prefs);
 
       mutationSeq++;
       replaceAllSeq = mutationSeq;
@@ -472,10 +476,7 @@
               progress: { ...pending.replaceAll.progress }
             };
             if (pending.replaceAll.prefs) {
-              payload.prefs = {
-                showPinyin: Boolean(pending.replaceAll.prefs.showPinyin),
-                selectedLessons: [...pending.replaceAll.prefs.selectedLessons]
-              };
+              payload.prefs = normalizePrefs(pending.replaceAll.prefs);
             }
           } else {
             snapChanges = { ...pending.changes };
@@ -490,10 +491,7 @@
               changes: snapChanges
             };
             if (pending.prefs) {
-              payload.prefs = {
-                showPinyin: Boolean(pending.prefs.showPinyin),
-                selectedLessons: [...pending.prefs.selectedLessons]
-              };
+              payload.prefs = normalizePrefs(pending.prefs);
             }
           }
 
@@ -528,7 +526,7 @@
             retryAttempt = 0;
             lastData = data;
             persistMeta({
-              revision: typeof data.revision === "number" ? data.revision : meta.revision,
+              revision: (typeof data.revision === "number" && data.revision >= meta.revision) ? data.revision : meta.revision,
               updatedAt: data.updatedAt || meta.updatedAt,
               lastSyncedAt: new Date().toISOString()
             });
@@ -582,6 +580,7 @@
         setStatus("saving");
         try {
           if (!fetchImpl) throw new Error("FETCH_UNAVAILABLE");
+          const pullStartSeq = mutationSeq;
           const sep = liveCfg.url.includes("?") ? "&" : "?";
           const pullUrl = `${liveCfg.url}${sep}action=pull&token=${encodeURIComponent(liveCfg.pin)}`;
           const res = await fetchImpl(pullUrl, {
@@ -608,21 +607,30 @@
             throw new Error(errCode);
           }
 
-          // Guard against edits that occurred while GET was in flight
-          const safeProgress = {};
-          const rawProgress = data.progress && typeof data.progress === "object" ? data.progress : {};
-          if (!pending.replaceAll) {
-            Object.keys(rawProgress).forEach(k => {
-              const id = String(k);
-              if (!Object.prototype.hasOwnProperty.call(pending.changes, id) && VALID_STATUSES.has(rawProgress[k])) {
-                safeProgress[id] = rawProgress[k];
+          if (mutationSeq !== pullStartSeq || (typeof data.revision === "number" && data.revision < meta.revision)) {
+            setStatus(hasPending() ? "saving" : (isOnline() ? "synced" : "offline"));
+            return {
+              ok: true,
+              stale: true,
+              data: {
+                revision: meta.revision,
+                updatedAt: meta.updatedAt,
+                progress: {},
+                prefs: null,
+                skippedBecausePending: true
               }
-            });
+            };
           }
 
-          const safePrefs = (!pending.replaceAll && !pending.prefs && data.prefs && typeof data.prefs === "object")
-            ? data.prefs
-            : null;
+          const safeProgress = {};
+          const rawProgress = isPlainObject(data.progress) ? data.progress : {};
+          Object.keys(rawProgress).forEach(k => {
+            if (VALID_STATUSES.has(rawProgress[k])) {
+              safeProgress[String(k)] = rawProgress[k];
+            }
+          });
+
+          const safePrefs = isPlainObject(data.prefs) ? data.prefs : null;
 
           lastPullAt = Date.now();
           persistMeta({
@@ -636,7 +644,7 @@
             updatedAt: data.updatedAt || null,
             progress: safeProgress,
             prefs: safePrefs,
-            skippedBecausePending: Boolean(pending.replaceAll)
+            skippedBecausePending: false
           };
 
           remoteListeners.forEach(fn => {
@@ -647,7 +655,7 @@
             }
           });
 
-          setStatus(hasPending() ? "saving" : "synced");
+          setStatus("synced");
           return { ok: true, data: remotePayload };
         } catch (err) {
           setStatus("offline", err && err.message ? err.message : "NETWORK_ERROR");
@@ -781,10 +789,10 @@
       getMeta: () => ({ ...meta }),
       getPending: () => ({
         changes: { ...pending.changes },
-        prefs: pending.prefs ? { ...pending.prefs } : null,
+        prefs: normalizePrefs(pending.prefs),
         replaceAll: pending.replaceAll ? {
           progress: { ...pending.replaceAll.progress },
-          prefs: pending.replaceAll.prefs ? { ...pending.replaceAll.prefs } : null
+          prefs: normalizePrefs(pending.replaceAll.prefs)
         } : null
       }),
       hasPending,

@@ -287,3 +287,121 @@ test("UNAUTHORIZED response transitions status to unauthorized and stops retryin
   assert.equal(sync.getStatus(), "unauthorized");
   sync.destroy();
 });
+
+test("Stale in-flight pull GET does not overwrite flushed local edits or regress meta.revision", async () => {
+  const storage = createMemoryStorage();
+  let resolveSlowGet;
+  const slowGetPromise = new Promise(resolve => {
+    resolveSlowGet = resolve;
+  });
+
+  const sync = createCloudSync({
+    storage,
+    windowObj: createFakeWindow(),
+    documentObj: createFakeDocument(),
+    navigatorObj: { onLine: true },
+    debounceMs: 5000,
+    defaultUrl: "https://script.google.com/macros/s/test/exec",
+    fetchImpl: async (url, init) => {
+      if (init.method === "GET") {
+        return slowGetPromise;
+      }
+      return jsonFetchResponse({
+        ok: true,
+        revision: 11,
+        updatedAt: "2026-11-28T08:01:00Z",
+        updatedCount: 1
+      });
+    }
+  });
+  sync.saveConfig({ url: "https://script.google.com/macros/s/test/exec", pin: "1234" });
+
+  const remoteEvents = [];
+  sync.onRemoteData(payload => remoteEvents.push(payload));
+
+  const pullPromise = sync.pull();
+  await new Promise(r => setTimeout(r, 10));
+
+  const replaceRes = await sync.replaceAll({ "1": "green" }, { showPinyin: false, selectedLessons: ["L1"] });
+  assert.equal(replaceRes.ok, true);
+  assert.equal(sync.getMeta().revision, 11);
+  assert.equal(sync.hasPending(), false);
+
+  resolveSlowGet(jsonFetchResponse({
+    ok: true,
+    revision: 10,
+    updatedAt: "2026-11-28T08:00:00Z",
+    progress: { "1": "white" },
+    prefs: { showPinyin: true, selectedLessons: ["L1", "L2"] }
+  }));
+
+  const pullRes = await pullPromise;
+  assert.equal(pullRes.ok, true);
+  assert.equal(pullRes.stale, true);
+  assert.equal(remoteEvents.length, 0);
+  assert.equal(sync.getMeta().revision, 11);
+  assert.equal(sync.getStatus(), "synced");
+  sync.destroy();
+});
+
+test("Malformed persisted prefs in SYNC_PENDING_KEY normalize safely without crashing flush()", async () => {
+  const { SYNC_PENDING_KEY } = require("../js/sync.js");
+  const storage = createMemoryStorage();
+  storage.setItem(SYNC_PENDING_KEY, JSON.stringify({
+    changes: { "7": "green" },
+    prefs: { showPinyin: true },
+    replaceAll: null
+  }));
+
+  const sentBodies = [];
+  const sync = createCloudSync({
+    storage,
+    windowObj: createFakeWindow(),
+    documentObj: createFakeDocument(),
+    navigatorObj: { onLine: true },
+    defaultUrl: "https://script.google.com/macros/s/test/exec",
+    fetchImpl: async (url, init) => {
+      sentBodies.push(JSON.parse(init.body));
+      return jsonFetchResponse({ ok: true, revision: 2, updatedAt: "2026-11-28T08:05:00Z" });
+    }
+  });
+  sync.saveConfig({ url: "https://script.google.com/macros/s/test/exec", pin: "1234" });
+
+  const res = await sync.flush();
+  assert.equal(res.ok, true);
+  assert.equal(sentBodies.length, 1);
+  assert.deepEqual(sentBodies[0].prefs, { showPinyin: true, selectedLessons: [] });
+  assert.equal(sync.hasPending(), false);
+  assert.equal(sync.getStatus(), "synced");
+  sync.destroy();
+
+  const storage2 = createMemoryStorage();
+  storage2.setItem(SYNC_PENDING_KEY, JSON.stringify({
+    changes: {},
+    prefs: null,
+    replaceAll: {
+      progress: { "1": "red" },
+      prefs: { showPinyin: 1, selectedLessons: "corrupted-non-array" }
+    }
+  }));
+  const sentBodies2 = [];
+  const sync2 = createCloudSync({
+    storage: storage2,
+    windowObj: createFakeWindow(),
+    documentObj: createFakeDocument(),
+    navigatorObj: { onLine: true },
+    defaultUrl: "https://script.google.com/macros/s/test/exec",
+    fetchImpl: async (url, init) => {
+      sentBodies2.push(JSON.parse(init.body));
+      return jsonFetchResponse({ ok: true, revision: 3, updatedAt: "2026-11-28T08:06:00Z" });
+    }
+  });
+  sync2.saveConfig({ url: "https://script.google.com/macros/s/test/exec", pin: "1234" });
+
+  const res2 = await sync2.flush();
+  assert.equal(res2.ok, true);
+  assert.equal(sentBodies2.length, 1);
+  assert.equal(sentBodies2[0].action, "replaceAll");
+  assert.deepEqual(sentBodies2[0].prefs, { showPinyin: true, selectedLessons: [] });
+  sync2.destroy();
+});
