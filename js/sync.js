@@ -163,6 +163,7 @@
     let inFlightFlush = null;
     let inFlightPull = null;
     let lastPullAt = 0;
+    let configEpoch = 0;
     let mutationSeq = 0;
     let changeSeq = {};
     let prefsSeq = 0;
@@ -208,6 +209,12 @@
     function persistMeta(partial) {
       meta = { ...meta, ...partial };
       storage.setItem(SYNC_META_KEY, JSON.stringify(meta));
+    }
+
+    function resetMeta() {
+      meta = { revision: 0, updatedAt: null, lastSyncedAt: null };
+      lastPullAt = 0;
+      storage.removeItem(SYNC_META_KEY);
     }
 
     function isOnline() {
@@ -334,6 +341,8 @@
         mutationSeq++;
         if (pending.replaceAll && !inFlightFlush) {
           pending.replaceAll.progress[id] = st;
+          delete pending.changes[id];
+          delete changeSeq[id];
           replaceAllSeq = mutationSeq;
         } else {
           pending.changes[id] = st;
@@ -356,6 +365,8 @@
       mutationSeq++;
       if (pending.replaceAll && !inFlightFlush) {
         pending.replaceAll.prefs = cleanPrefs;
+        pending.prefs = null;
+        prefsSeq = 0;
         replaceAllSeq = mutationSeq;
       } else {
         pending.prefs = cleanPrefs;
@@ -460,6 +471,7 @@
           }
 
           setStatus("saving");
+          const iterEpoch = configEpoch;
 
           const isReplaceAll = Boolean(pending.replaceAll);
           let payload;
@@ -497,9 +509,19 @@
 
           try {
             const data = await performPost(liveCfg.url, payload);
+            const postCfg = getConfig();
+            if (!postCfg.isConfigured) {
+              return { ok: false, error: "NOT_CONFIGURED" };
+            }
+            if (configEpoch !== iterEpoch && postCfg.url !== liveCfg.url) {
+              continue;
+            }
             if (!data || data.ok === false) {
               const errCode = (data && data.error) || "SYNC_ERROR";
               if (errCode === "UNAUTHORIZED") {
+                if (configEpoch !== iterEpoch) {
+                  continue;
+                }
                 setStatus("unauthorized", "Mã PIN không chính xác.");
                 return { ok: false, error: "UNAUTHORIZED" };
               }
@@ -531,13 +553,19 @@
               lastSyncedAt: new Date().toISOString()
             });
           } catch (err) {
+            if (!getConfig().isConfigured) {
+              return { ok: false, error: "NOT_CONFIGURED" };
+            }
+            if (configEpoch !== iterEpoch) {
+              continue;
+            }
             setStatus("offline", err && err.message ? err.message : "NETWORK_ERROR");
             scheduleRetry();
             return { ok: false, error: err && err.message ? err.message : "NETWORK_ERROR" };
           }
         }
 
-        setStatus("synced");
+        setStatus(isOnline() ? "synced" : "offline");
         return { ok: true, data: lastData };
       })();
 
@@ -571,12 +599,13 @@
         return inFlightPull;
       }
 
-      inFlightPull = (async () => {
+      const pullPromise = (async () => {
         const liveCfg = getConfig();
         if (!liveCfg.isConfigured) {
           setStatus("disconnected");
           return { ok: false, error: "NOT_CONFIGURED" };
         }
+        const pullStartEpoch = configEpoch;
         setStatus("saving");
         try {
           if (!fetchImpl) throw new Error("FETCH_UNAVAILABLE");
@@ -598,6 +627,10 @@
             throw new Error("INVALID_JSON_RESPONSE");
           }
 
+          if (configEpoch !== pullStartEpoch || !getConfig().isConfigured) {
+            return { ok: false, error: getConfig().isConfigured ? "CONFIG_CHANGED" : "NOT_CONFIGURED" };
+          }
+
           if (!data || data.ok === false) {
             const errCode = (data && data.error) || "PULL_ERROR";
             if (errCode === "UNAUTHORIZED") {
@@ -608,7 +641,15 @@
           }
 
           if (mutationSeq !== pullStartSeq || (typeof data.revision === "number" && data.revision < meta.revision)) {
-            setStatus(hasPending() ? "saving" : (isOnline() ? "synced" : "offline"));
+            if (status !== "unauthorized") {
+              if (!isOnline()) {
+                setStatus("offline");
+              } else if (hasPending()) {
+                setStatus((inFlightFlush || debounceTimer) ? "saving" : "offline");
+              } else {
+                setStatus("synced");
+              }
+            }
             return {
               ok: true,
               stale: true,
@@ -655,18 +696,24 @@
             }
           });
 
-          setStatus("synced");
+          setStatus(isOnline() ? "synced" : "offline");
           return { ok: true, data: remotePayload };
         } catch (err) {
+          if (configEpoch !== pullStartEpoch || !getConfig().isConfigured) {
+            return { ok: false, error: getConfig().isConfigured ? "CONFIG_CHANGED" : "NOT_CONFIGURED" };
+          }
           setStatus("offline", err && err.message ? err.message : "NETWORK_ERROR");
           return { ok: false, error: err && err.message ? err.message : "NETWORK_ERROR" };
         }
       })();
 
+      inFlightPull = pullPromise;
       try {
-        return await inFlightPull;
+        return await pullPromise;
       } finally {
-        inFlightPull = null;
+        if (inFlightPull === pullPromise) {
+          inFlightPull = null;
+        }
       }
     }
 
@@ -675,6 +722,7 @@
     }
 
     function saveConfig(nextCfg) {
+      const prevCfg = getConfig();
       const url = typeof nextCfg.url === "string" ? nextCfg.url.trim() : "";
       const pin = typeof nextCfg.pin === "string" ? nextCfg.pin.trim() : "";
       if (url) {
@@ -687,16 +735,26 @@
       } else {
         storage.removeItem(SYNC_PIN_KEY);
       }
+      const cfg = getConfig();
+      if (cfg.url !== prevCfg.url || cfg.pin !== prevCfg.pin) {
+        configEpoch++;
+        inFlightPull = null;
+      }
+      if (cfg.url !== prevCfg.url || !cfg.isConfigured) {
+        resetMeta();
+      }
       retryAttempt = 0;
       clearTimers();
-      const cfg = getConfig();
       setStatus(cfg.isConfigured ? (isOnline() ? "saving" : "offline") : "disconnected");
       return cfg;
     }
 
     function disconnect() {
+      configEpoch++;
+      inFlightPull = null;
       clearTimers();
       storage.removeItem(SYNC_PIN_KEY);
+      resetMeta();
       retryAttempt = 0;
       setStatus("disconnected");
     }

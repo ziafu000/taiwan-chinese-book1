@@ -405,3 +405,231 @@ test("Malformed persisted prefs in SYNC_PENDING_KEY normalize safely without cra
   assert.deepEqual(sentBodies2[0].prefs, { showPinyin: true, selectedLessons: [] });
   sync2.destroy();
 });
+
+test("Switching Web App URL or disconnecting resets meta.revision so lower-revision targets sync", async () => {
+  const { SYNC_META_KEY } = require("../js/sync.js");
+  const storage = createMemoryStorage();
+  const remoteEvents = [];
+  const sync = createCloudSync({
+    storage,
+    windowObj: createFakeWindow(),
+    documentObj: createFakeDocument(),
+    navigatorObj: { onLine: true },
+    defaultUrl: "https://script.google.com/macros/s/deploy-a/exec",
+    fetchImpl: async (url) => {
+      if (url.includes("deploy-a")) {
+        return jsonFetchResponse({
+          ok: true,
+          revision: 50,
+          updatedAt: "2026-11-28T09:00:00Z",
+          progress: { "1": "green" },
+          prefs: {}
+        });
+      }
+      return jsonFetchResponse({
+        ok: true,
+        revision: 1,
+        updatedAt: "2026-11-28T09:05:00Z",
+        progress: { "1": "red" },
+        prefs: { showPinyin: false, selectedLessons: ["L1"] }
+      });
+    }
+  });
+  sync.onRemoteData(p => remoteEvents.push(p));
+  sync.saveConfig({ url: "https://script.google.com/macros/s/deploy-a/exec", pin: "PIN_A" });
+
+  const pullA = await sync.pull();
+  assert.equal(pullA.ok, true);
+  assert.equal(sync.getMeta().revision, 50);
+  assert.equal(remoteEvents.length, 1);
+  assert.equal(remoteEvents[0].progress["1"], "green");
+
+  sync.saveConfig({ url: "https://script.google.com/macros/s/deploy-b/exec", pin: "PIN_B" });
+  assert.equal(sync.getMeta().revision, 0);
+  assert.equal(storage.getItem(SYNC_META_KEY), null);
+
+  const pullB = await sync.pull();
+  assert.equal(pullB.ok, true);
+  assert.equal(pullB.stale, undefined);
+  assert.equal(sync.getMeta().revision, 1);
+  assert.equal(remoteEvents.length, 2);
+  assert.equal(remoteEvents[1].progress["1"], "red");
+
+  sync.disconnect();
+  assert.equal(sync.getMeta().revision, 0);
+  assert.equal(storage.getItem(SYNC_META_KEY), null);
+  sync.destroy();
+});
+
+test("Stale pull does not clobber offline, retry-backoff, unauthorized, or disconnected status", async () => {
+  // 1. Device goes offline while pull is in flight and user edits a word
+  const nav = { onLine: true };
+  let resolveGet1;
+  const sync1 = createCloudSync({
+    storage: createMemoryStorage(),
+    windowObj: createFakeWindow(),
+    documentObj: createFakeDocument(),
+    navigatorObj: nav,
+    debounceMs: 5000,
+    defaultUrl: "https://script.google.com/macros/s/test/exec",
+    fetchImpl: async () => new Promise(r => { resolveGet1 = r; })
+  });
+  sync1.saveConfig({ url: "https://script.google.com/macros/s/test/exec", pin: "1234" });
+
+  const p1 = sync1.pull();
+  await new Promise(r => setTimeout(r, 10));
+  nav.onLine = false;
+  sync1.queueChange(1, "green");
+  assert.equal(sync1.getStatus(), "offline");
+
+  resolveGet1(jsonFetchResponse({ ok: true, revision: 1, progress: { "1": "white" }, prefs: {} }));
+  const r1 = await p1;
+  assert.equal(r1.stale, true);
+  assert.equal(sync1.getStatus(), "offline");
+  sync1.destroy();
+
+  // 2. Concurrent flush fails with UNAUTHORIZED while pull GET is in flight
+  let resolveGet2;
+  const sync2 = createCloudSync({
+    storage: createMemoryStorage(),
+    windowObj: createFakeWindow(),
+    documentObj: createFakeDocument(),
+    navigatorObj: { onLine: true },
+    debounceMs: 5000,
+    defaultUrl: "https://script.google.com/macros/s/test/exec",
+    fetchImpl: async (url, init) => {
+      if (init.method === "GET") return new Promise(r => { resolveGet2 = r; });
+      return jsonFetchResponse({ ok: false, error: "UNAUTHORIZED" });
+    }
+  });
+  sync2.saveConfig({ url: "https://script.google.com/macros/s/test/exec", pin: "BAD" });
+
+  const p2 = sync2.pull();
+  await new Promise(r => setTimeout(r, 10));
+  await sync2.replaceAll({ "1": "green" }, null);
+  assert.equal(sync2.getStatus(), "unauthorized");
+
+  resolveGet2(jsonFetchResponse({ ok: true, revision: 1, progress: { "1": "white" }, prefs: {} }));
+  await p2;
+  assert.equal(sync2.getStatus(), "unauthorized");
+  sync2.destroy();
+
+  // 3. Concurrent flush fails on network error (retryTimer scheduled) while pull GET is in flight
+  let resolveGet3;
+  const sync3 = createCloudSync({
+    storage: createMemoryStorage(),
+    windowObj: createFakeWindow(),
+    documentObj: createFakeDocument(),
+    navigatorObj: { onLine: true },
+    debounceMs: 5000,
+    retryBaseMs: 60000,
+    defaultUrl: "https://script.google.com/macros/s/test/exec",
+    fetchImpl: async (url, init) => {
+      if (init.method === "GET") return new Promise(r => { resolveGet3 = r; });
+      throw new Error("Network down");
+    }
+  });
+  sync3.saveConfig({ url: "https://script.google.com/macros/s/test/exec", pin: "1234" });
+
+  const p3 = sync3.pull();
+  await new Promise(r => setTimeout(r, 10));
+  await sync3.replaceAll({ "1": "green" }, null);
+  assert.equal(sync3.getStatus(), "offline");
+
+  resolveGet3(jsonFetchResponse({ ok: true, revision: 1, progress: { "1": "white" }, prefs: {} }));
+  await p3;
+  assert.equal(sync3.getStatus(), "offline");
+  sync3.destroy();
+
+  // 4. disconnect() during in-flight pull and in-flight flush preserves disconnected and ignores remote data
+  let resolveGet4;
+  let resolvePost4;
+  const remoteEvents4 = [];
+  const sync4 = createCloudSync({
+    storage: createMemoryStorage(),
+    windowObj: createFakeWindow(),
+    documentObj: createFakeDocument(),
+    navigatorObj: { onLine: true },
+    debounceMs: 5000,
+    defaultUrl: "https://script.google.com/macros/s/test/exec",
+    fetchImpl: async (url, init) => {
+      if (init.method === "GET") return new Promise(r => { resolveGet4 = r; });
+      return new Promise(r => { resolvePost4 = r; });
+    }
+  });
+  sync4.onRemoteData(d => remoteEvents4.push(d));
+  sync4.saveConfig({ url: "https://script.google.com/macros/s/test/exec", pin: "1234" });
+
+  const p4 = sync4.pull();
+  await new Promise(r => setTimeout(r, 10));
+  const f4 = sync4.replaceAll({ "1": "green" }, null);
+  await new Promise(r => setTimeout(r, 10));
+  sync4.disconnect();
+  assert.equal(sync4.getStatus(), "disconnected");
+
+  resolveGet4(jsonFetchResponse({ ok: true, revision: 9, progress: { "1": "red" }, prefs: {} }));
+  resolvePost4(jsonFetchResponse({ ok: true, revision: 10, updatedAt: "2026-11-28T09:10:00Z" }));
+  await Promise.all([p4, f4]);
+
+  assert.equal(sync4.getStatus(), "disconnected");
+  assert.equal(remoteEvents4.length, 0);
+  assert.equal(sync4.getMeta().revision, 0);
+  sync4.destroy();
+});
+
+test("Failed replaceAll retry does not revert newer edits or prefs via stale pending.changes/prefs", async () => {
+  const storage = createMemoryStorage();
+  let rejectFirstPost;
+  let postAttempt = 0;
+  const sentPayloads = [];
+
+  const sync = createCloudSync({
+    storage,
+    windowObj: createFakeWindow(),
+    documentObj: createFakeDocument(),
+    navigatorObj: { onLine: true },
+    debounceMs: 5000,
+    retryBaseMs: 60000,
+    defaultUrl: "https://script.google.com/macros/s/test/exec",
+    fetchImpl: async (url, init) => {
+      postAttempt++;
+      const body = JSON.parse(init.body);
+      sentPayloads.push(body);
+      if (postAttempt === 1) {
+        return new Promise((_, reject) => { rejectFirstPost = reject; });
+      }
+      return jsonFetchResponse({ ok: true, revision: postAttempt, updatedAt: "2026-11-28T09:20:00Z" });
+    }
+  });
+  sync.saveConfig({ url: "https://script.google.com/macros/s/test/exec", pin: "1234" });
+
+  // 1. Start replaceAll (inFlightFlush is active)
+  const firstFlush = sync.replaceAll({ "5": "white" }, { showPinyin: true, selectedLessons: ["L1"] });
+  await new Promise(r => setTimeout(r, 10));
+
+  // 2. While replaceAll is in flight, toggle word 5 -> green and prefs -> showPinyin: false (queued in pending.changes / pending.prefs)
+  sync.queueChange(5, "green");
+  sync.queuePrefs({ showPinyin: false, selectedLessons: ["L1"] });
+
+  // 3. First replaceAll fails on network error (inFlightFlush resets to null)
+  rejectFirstPost(new Error("Network down"));
+  const failRes = await firstFlush;
+  assert.equal(failRes.ok, false);
+
+  // 4. User toggles word 5 again -> red and prefs -> showPinyin: true, L2 (folded into pending.replaceAll)
+  sync.queueChange(5, "red");
+  sync.queuePrefs({ showPinyin: true, selectedLessons: ["L2"] });
+
+  assert.equal(sync.getPending().changes["5"], undefined);
+  assert.equal(sync.getPending().prefs, null);
+
+  // 5. Retry flush: must only send replaceAll with red & showPinyin:true/L2, NOT follow up with stale green/false patch
+  const retryRes = await sync.flush();
+  assert.equal(retryRes.ok, true);
+  assert.equal(sentPayloads.length, 2);
+  assert.equal(sentPayloads[1].action, "replaceAll");
+  assert.equal(sentPayloads[1].progress["5"], "red");
+  assert.deepEqual(sentPayloads[1].prefs, { showPinyin: true, selectedLessons: ["L2"] });
+  assert.equal(sync.hasPending(), false);
+  sync.destroy();
+});
