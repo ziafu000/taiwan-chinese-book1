@@ -19,11 +19,13 @@ const VALID_STATUSES = { green: true, red: true, white: true };
 
 /**
  * Parameterless helper you can run from the Apps Script Editor
- * to create/verify `sync_progress` and `sync_meta` without touching other tabs.
+ * to create/verify `sync_progress` and `sync_meta` and re-apply
+ * full-row conditional formatting without touching other tabs.
  */
 function setupSyncSheets() {
   const ss = getSpreadsheet_();
   const { progressSheet, metaSheet } = ensureSyncSheets_(ss);
+  applyProgressFormatting_(progressSheet);
   return {
     ok: true,
     progressSheet: progressSheet.getName(),
@@ -193,25 +195,26 @@ function applyProgressFormatting_(progressSheet) {
   progressSheet.setFrozenRows(1);
   progressSheet.getRange(1, 1, 1, PROGRESS_HEADERS.length).setFontWeight('bold');
 
-  const statusRange = progressSheet.getRange('G2:G1000');
+  const lastRow = Math.max(1000, progressSheet.getLastRow());
+  const rowRange = progressSheet.getRange('A2:H' + lastRow);
   const rules = [
     SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('green')
+      .whenFormulaSatisfied('=$G2="green"')
       .setBackground('#dcfce7')
       .setFontColor('#15803d')
-      .setRanges([statusRange])
+      .setRanges([rowRange])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('red')
+      .whenFormulaSatisfied('=$G2="red"')
       .setBackground('#fee2e2')
       .setFontColor('#b91c1c')
-      .setRanges([statusRange])
+      .setRanges([rowRange])
       .build(),
     SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('white')
-      .setBackground('#f1f5f9')
+      .whenFormulaSatisfied('=$G2="white"')
+      .setBackground('#f8fafc')
       .setFontColor('#334155')
-      .setRanges([statusRange])
+      .setRanges([rowRange])
       .build()
   ];
   progressSheet.setConditionalFormatRules(rules);

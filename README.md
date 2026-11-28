@@ -39,13 +39,13 @@
 
 Backend lưu trữ trong 2 sheet riêng biệt và **tuyệt đối không chạm vào các sheet gốc** (`Sheet1`, `tổng hợp`):
 
-1. **`sync_progress`**: `id | trad | simp | pinyin | meaning | lesson | status | updated_at` (798 dòng, cố định hàng tiêu đề, Conditional Formatting tự tô màu `green` / `red` / `white`).
+1. **`sync_progress`**: `id | trad | simp | pinyin | meaning | lesson | status | updated_at` (798 dòng, cố định hàng tiêu đề, Conditional Formatting tự tô màu cả dòng `A2:H` theo cột `status` `green` / `red` / `white`).
 2. **`sync_meta`**: `key | value` lưu `revision` (số nguyên tăng dần), `updatedAt` (ISO-8601) và `prefs_json` (`showPinyin`, `selectedLessons`).
 
 ### Triển khai / cập nhật Apps Script
 
 1. Mở Google Sheet → **Extensions (Tiện ích mở rộng) → Apps Script**.
-2. Dán toàn bộ nội dung file [`apps-script/Code.gs`](apps-script/Code.gs) vào trình soạn thảo và lưu lại.
+2. Dán toàn bộ nội dung file [`apps-script/Code.gs`](apps-script/Code.gs) vào trình soạn thảo và lưu lại. *(Có thể chạy hàm `setupSyncSheets()` trong Apps Script Editor để tạo/kiểm tra `sync_progress` & `sync_meta` và áp lại Conditional Formatting tô màu cả dòng lên sheet `sync_progress` hiện có mà không thay đổi dữ liệu hay chạm vào `Sheet1` / `tổng hợp`.)*
 3. Vào **Project Settings (Cài đặt dự án) → Script Properties** → thêm khóa `SYNC_PIN` với mã PIN bí mật của bạn *(không bao giờ ghi PIN vào mã nguồn)*.
 4. Chọn **Deploy → New deployment → Web app**:
    - **Execute as:** `Me`

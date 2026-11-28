@@ -138,9 +138,10 @@ function createMockGasEnv({ syncPin = "TESTPIN123" } = {}) {
         const rule = {};
         return {
           whenTextEqualTo(v) { rule.text = v; return this; },
+          whenFormulaSatisfied(formula) { rule.formula = formula; return this; },
           setBackground(bg) { rule.bg = bg; return this; },
           setFontColor(fg) { rule.fg = fg; return this; },
-          setRanges(r) { rule.ranges = r; return this; },
+          setRanges(r) { rule.ranges = Array.from(r); return this; },
           build() { return rule; }
         };
       }
@@ -247,7 +248,26 @@ test("Code.gs seedInitial, pull, batch patch, and replaceAll work cleanly withou
 
   const progressSheet = sheets.get("sync_progress");
   assert.equal(progressSheet._getFrozenRows(), 1);
-  assert.equal(progressSheet._getCfRules().length, 3);
+  assert.deepEqual(progressSheet._getCfRules(), [
+    {
+      formula: '=$G2="green"',
+      bg: "#dcfce7",
+      fg: "#15803d",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    },
+    {
+      formula: '=$G2="red"',
+      bg: "#fee2e2",
+      fg: "#b91c1c",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    },
+    {
+      formula: '=$G2="white"',
+      bg: "#f8fafc",
+      fg: "#334155",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    }
+  ]);
 
   // 2. pull
   const pullRes = JSON.parse(sandbox.doGet({
@@ -454,4 +474,211 @@ test("Code.gs rejects prototype-inherited status names and array prefs across al
   assert.deepEqual(pullRes.progress, { "1": "green", "2": "red" });
   assert.deepEqual(pullRes.counts, { green: 1, red: 1, white: 0 });
   assert.deepEqual(pullRes.prefs, { showPinyin: false, selectedLessons: ["L1"] });
+});
+
+test("setupSyncSheets re-applies full-row conditional formatting on existing sync_progress without touching data or protected tabs", () => {
+  const { sandbox, sheets, getStats, resetCounts } = createMockGasEnv({ syncPin: "PIN2026" });
+
+  // Seed initial data so sync_progress and sync_meta already exist
+  const seedRes = JSON.parse(sandbox.doPost({
+    postData: {
+      contents: JSON.stringify({
+        action: "seedInitial",
+        token: "PIN2026",
+        rows: [
+          { id: 1, trad: "零", simp: "零", pinyin: "líng", meaning: "0", lesson: "L1", status: "green" },
+          { id: 2, trad: "一", simp: "一", pinyin: "yī", meaning: "1", lesson: "L1", status: "red" }
+        ]
+      })
+    }
+  }).getContent());
+  assert.equal(seedRes.ok, true);
+
+  const progressSheet = sheets.get("sync_progress");
+  const snapshotBefore = progressSheet._grid.map(row => [...row]);
+
+  // Simulate legacy single-column G2:G1000 rules on an existing sheet
+  progressSheet.setConditionalFormatRules([
+    { text: "green", bg: "#dcfce7", fg: "#15803d", ranges: [{ _a1: "G2:G1000", _sheet: "sync_progress" }] }
+  ]);
+  resetCounts();
+
+  const setupRes = sandbox.setupSyncSheets();
+  assert.equal(setupRes.ok, true);
+  assert.equal(setupRes.progressSheet, "sync_progress");
+  assert.equal(setupRes.metaSheet, "sync_meta");
+
+  // Full-row rules are re-applied cleanly
+  assert.deepEqual(progressSheet._getCfRules(), [
+    {
+      formula: '=$G2="green"',
+      bg: "#dcfce7",
+      fg: "#15803d",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    },
+    {
+      formula: '=$G2="red"',
+      bg: "#fee2e2",
+      fg: "#b91c1c",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    },
+    {
+      formula: '=$G2="white"',
+      bg: "#f8fafc",
+      fg: "#334155",
+      ranges: [{ _a1: "A2:H1000", _sheet: "sync_progress" }]
+    }
+  ]);
+
+  // Existing data in sync_progress and protected tabs remain completely untouched
+  assert.deepEqual(progressSheet._grid, snapshotBefore);
+  assert.equal(getStats().setValuesCallCount, 0);
+  assert.equal(getStats().setValueSingleCallCount, 0);
+  assert.equal(sheets.get("Sheet1")._getMutated(), false);
+  assert.equal(sheets.get("tổng hợp")._getMutated(), false);
+  assert.deepEqual(sheets.get("Sheet1")._grid, [["Original", "Data"]]);
+  assert.deepEqual(sheets.get("tổng hợp")._grid, [["Tổng hợp", "Gốc"]]);
+});
+
+function evaluateSheetConditionalFormatting(grid, rules) {
+  function colToIndex(letters) {
+    let idx = 0;
+    for (let i = 0; i < letters.length; i++) {
+      idx = idx * 26 + (letters.charCodeAt(i) - 64);
+    }
+    return idx;
+  }
+
+  function parseA1Range(a1) {
+    const m = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(a1);
+    if (!m) throw new Error(`Unsupported A1 range: ${a1}`);
+    return {
+      startCol: colToIndex(m[1]),
+      startRow: Number(m[2]),
+      endCol: colToIndex(m[3]),
+      endRow: Number(m[4])
+    };
+  }
+
+  return function styleForCell(row1Based, col1Based) {
+    for (const rule of rules) {
+      for (const range of rule.ranges || []) {
+        const bounds = parseA1Range(range._a1);
+        if (
+          row1Based < bounds.startRow || row1Based > bounds.endRow ||
+          col1Based < bounds.startCol || col1Based > bounds.endCol
+        ) {
+          continue;
+        }
+        if (typeof rule.formula === "string") {
+          const fm = /^=(\$?)([A-Z]+)(\$?)(\d+)="([^"]*)"$/.exec(rule.formula);
+          if (!fm) throw new Error(`Unsupported formula: ${rule.formula}`);
+          const colLocked = fm[1] === "$";
+          const refColBase = colToIndex(fm[2]);
+          const rowLocked = fm[3] === "$";
+          const refRowBase = Number(fm[4]);
+          const expectedText = fm[5];
+
+          const targetCol = colLocked ? refColBase : refColBase + (col1Based - bounds.startCol);
+          const targetRow = rowLocked ? refRowBase : refRowBase + (row1Based - bounds.startRow);
+          const cellVal = (grid[targetRow - 1] && grid[targetRow - 1][targetCol - 1] !== undefined)
+            ? String(grid[targetRow - 1][targetCol - 1])
+            : "";
+          if (cellVal === expectedText) {
+            return { bg: rule.bg, fg: rule.fg };
+          }
+        } else if (typeof rule.text === "string") {
+          const cellVal = (grid[row1Based - 1] && grid[row1Based - 1][col1Based - 1] !== undefined)
+            ? String(grid[row1Based - 1][col1Based - 1])
+            : "";
+          if (cellVal === rule.text) {
+            return { bg: rule.bg, fg: rule.fg };
+          }
+        }
+      }
+    }
+    return null;
+  };
+}
+
+test("full-row conditional formatting colors columns A..H by $G status and handles fresh, oversized (>1000 rows), and repeated setupSyncSheets calls", () => {
+  // 1. Fresh workbook: setupSyncSheets creates sync_progress & sync_meta with exactly 3 non-duplicated rules
+  const freshEnv = createMockGasEnv({ syncPin: "PIN2026" });
+  const freshRes = freshEnv.sandbox.setupSyncSheets();
+  assert.equal(freshRes.ok, true);
+  assert.equal(freshEnv.sheets.get("sync_progress")._getCfRules().length, 3);
+  assert.equal(freshEnv.sheets.get("Sheet1")._getMutated(), false);
+  assert.equal(freshEnv.sheets.get("tổng hợp")._getMutated(), false);
+
+  // 2. Oversized existing sheet (>1000 rows) + stale/duplicate rules + repeated setupSyncSheets calls
+  const bigEnv = createMockGasEnv({ syncPin: "PIN2026" });
+  const statuses = ["green", "red", "white"];
+  const bigRows = [];
+  for (let i = 1; i <= 1050; i++) {
+    bigRows.push({
+      id: i,
+      trad: `字${i}`,
+      simp: `字${i}`,
+      pinyin: `zì${i}`,
+      meaning: `word ${i}`,
+      lesson: "L1",
+      status: statuses[(i - 1) % 3]
+    });
+  }
+  const seedRes = JSON.parse(bigEnv.sandbox.doPost({
+    postData: { contents: JSON.stringify({ action: "seedInitial", token: "PIN2026", rows: bigRows }) }
+  }).getContent());
+  assert.equal(seedRes.ok, true);
+
+  const progressSheet = bigEnv.sheets.get("sync_progress");
+  const metaSheet = bigEnv.sheets.get("sync_meta");
+  const progressSnapshot = progressSheet._grid.map(r => [...r]);
+  const metaSnapshot = metaSheet._grid.map(r => [...r]);
+
+  // Inject multiple stale rules before calling setupSyncSheets twice
+  progressSheet.setConditionalFormatRules([
+    { text: "green", bg: "#00ff00", fg: "#000000", ranges: [{ _a1: "G2:G1000", _sheet: "sync_progress" }] },
+    { text: "red", bg: "#ff0000", fg: "#000000", ranges: [{ _a1: "G2:G500", _sheet: "sync_progress" }] }
+  ]);
+  bigEnv.resetCounts();
+
+  bigEnv.sandbox.setupSyncSheets();
+  bigEnv.sandbox.setupSyncSheets();
+
+  const rules = progressSheet._getCfRules();
+  assert.equal(rules.length, 3);
+  for (const r of rules) {
+    assert.deepEqual(r.ranges, [{ _a1: "A2:H1051", _sheet: "sync_progress" }]);
+  }
+
+  // Zero cell writes and identical data across all tabs
+  assert.equal(bigEnv.getStats().setValuesCallCount, 0);
+  assert.equal(bigEnv.getStats().setValueSingleCallCount, 0);
+  assert.deepEqual(progressSheet._grid, progressSnapshot);
+  assert.deepEqual(metaSheet._grid, metaSnapshot);
+  assert.equal(bigEnv.sheets.get("Sheet1")._getMutated(), false);
+  assert.equal(bigEnv.sheets.get("tổng hợp")._getMutated(), false);
+
+  // Independent Google Sheets conditional formatting evaluation oracle
+  const styleAt = evaluateSheetConditionalFormatting(progressSheet._grid, rules);
+  // Header row 1 must not be colored
+  for (let col = 1; col <= 8; col++) {
+    assert.equal(styleAt(1, col), null, `Header col ${col} should stay uncolored`);
+  }
+  // Row 2 (green), Row 3 (red), Row 4 (white), and Row 1051 (white) must color ALL columns A..H, not column I
+  const expectedByRow = [
+    [2, { bg: "#dcfce7", fg: "#15803d" }],
+    [3, { bg: "#fee2e2", fg: "#b91c1c" }],
+    [4, { bg: "#f8fafc", fg: "#334155" }],
+    [1051, { bg: "#f8fafc", fg: "#334155" }]
+  ];
+  for (const [rowNum, expectedStyle] of expectedByRow) {
+    for (let col = 1; col <= 8; col++) {
+      assert.deepEqual(styleAt(rowNum, col), expectedStyle, `Row ${rowNum} col ${col} mismatch`);
+    }
+    assert.equal(styleAt(rowNum, 9), null, `Row ${rowNum} col I must stay uncolored`);
+  }
+  // Row 1052 (outside range / blank) must stay uncolored
+  assert.equal(styleAt(1052, 1), null);
+  assert.equal(styleAt(1052, 7), null);
 });
