@@ -52,6 +52,8 @@ let tableSearch = "";
 
 // Sync UI state
 let syncModalOpen = false;
+let syncModalPrevFocus = null;
+let lessonPopoverPrevFocus = null;
 let lastSyncState = {
   status: "disconnected",
   label: SYNC_STATUS_LABELS.disconnected,
@@ -251,15 +253,29 @@ function openSyncModal() {
     meta: CloudSync.getMeta()
   });
 
+  if (!syncModalOpen) {
+    syncModalPrevFocus = isLessonPopoverOpen()
+      ? (lessonPopoverPrevFocus || document.getElementById("lessonPickerBtn"))
+      : document.activeElement;
+  }
+  closeLessonPopover(false);
   syncModalOpen = true;
   backdrop.classList.add("open");
-  setTimeout(() => pinInput.focus(), 30);
+  updateBodyScrollLock();
+  pinInput.focus();
 }
 
-function closeSyncModal() {
+function closeSyncModal(restoreFocus = true) {
   const backdrop = document.getElementById("syncModalBackdrop");
+  const wasOpen = syncModalOpen;
   if (backdrop) backdrop.classList.remove("open");
   syncModalOpen = false;
+  updateBodyScrollLock();
+  const target = syncModalPrevFocus;
+  syncModalPrevFocus = null;
+  if (wasOpen && restoreFocus && target && typeof target.focus === "function") {
+    target.focus();
+  }
 }
 
 function onSyncBackdropClick(e) {
@@ -361,17 +377,138 @@ function updatePinyinToggleUI() {
 }
 
 // Multi-select Lesson Checklist Logic
-function toggleLessonPopover(e) {
-  e.stopPropagation();
+function isMobileViewport() {
+  return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 640px)").matches;
+}
+
+function isLessonPopoverOpen() {
   const pop = document.getElementById("lessonPopover");
-  if (pop) pop.classList.toggle("open");
+  return Boolean(pop && pop.classList.contains("open"));
+}
+
+const FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function isElementVisible(el) {
+  if (!el || el.hidden || el.disabled) return false;
+  if (typeof window.getComputedStyle === "function") {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const style = window.getComputedStyle(cur);
+      if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+      cur = cur.parentElement;
+    }
+  }
+  return true;
+}
+
+function getFocusableElements(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return [];
+  return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(isElementVisible);
+}
+
+function focusFirstInDialog(container) {
+  if (!container) return;
+  const focusables = getFocusableElements(container);
+  const target = focusables[0] || container;
+  if (target && typeof target.focus === "function") target.focus();
+}
+
+function trapDialogFocus(e, container) {
+  if (!container) return;
+  const focusables = getFocusableElements(container);
+  if (!focusables.length) {
+    e.preventDefault();
+    if (typeof container.focus === "function") container.focus();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  const inside = Boolean(
+    active && (active === container || (typeof container.contains === "function" ? container.contains(active) : focusables.includes(active)))
+  );
+  if (e.shiftKey) {
+    if (!inside || active === first || active === container) {
+      e.preventDefault();
+      last.focus();
+    }
+  } else if (!inside || active === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function updateBodyScrollLock() {
+  if (!document.body || !document.body.classList) return;
+  document.body.classList.toggle("scroll-locked", Boolean(syncModalOpen || (isLessonPopoverOpen() && isMobileViewport())));
+}
+
+function clampLessonPopover() {
+  const pop = document.getElementById("lessonPopover");
+  if (!pop) return;
+  pop.style.transform = "";
+  if (isMobileViewport() || !pop.classList.contains("open")) return;
+  const r = pop.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  let dx = 0;
+  if (r.left < 8) dx = Math.ceil(8 - r.left);
+  else if (r.right > vw - 8) dx = Math.floor(vw - 8 - r.right);
+  if (dx) pop.style.transform = `translateX(${dx}px)`;
+}
+
+function openLessonPopover() {
+  const pop = document.getElementById("lessonPopover");
+  const bd = document.getElementById("lessonPopoverBackdrop");
+  const btn = document.getElementById("lessonPickerBtn");
+  if (!pop) return;
+  if (!isLessonPopoverOpen()) {
+    const prevFocus = syncModalOpen ? syncModalPrevFocus : (document.activeElement || btn);
+    lessonPopoverPrevFocus = prevFocus || btn;
+  }
+  if (syncModalOpen) closeSyncModal(false);
+  pop.classList.add("open");
+  if (bd) bd.classList.add("open");
+  if (btn) btn.setAttribute("aria-expanded", "true");
+  updateBodyScrollLock();
+  clampLessonPopover();
+  focusFirstInDialog(pop);
+}
+
+function closeLessonPopover(restoreFocus = true) {
+  const pop = document.getElementById("lessonPopover");
+  const bd = document.getElementById("lessonPopoverBackdrop");
+  const btn = document.getElementById("lessonPickerBtn");
+  const wasOpen = Boolean(pop && pop.classList.contains("open"));
+  if (pop) { pop.classList.remove("open"); pop.style.transform = ""; }
+  if (bd) bd.classList.remove("open");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+  updateBodyScrollLock();
+  const target = lessonPopoverPrevFocus || btn;
+  lessonPopoverPrevFocus = null;
+  if (wasOpen && restoreFocus && target && typeof target.focus === "function") {
+    target.focus();
+  }
+}
+
+function toggleLessonPopover(e) {
+  if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+  const pop = document.getElementById("lessonPopover");
+  if (!pop) return;
+  if (pop.classList.contains("open")) closeLessonPopover();
+  else openLessonPopover();
 }
 
 document.addEventListener("click", (e) => {
   const wrap = document.getElementById("lessonPickerWrap");
-  const pop = document.getElementById("lessonPopover");
-  if (wrap && pop && !wrap.contains(e.target)) {
-    pop.classList.remove("open");
+  if (wrap && isLessonPopoverOpen() && !wrap.contains(e.target)) {
+    closeLessonPopover(false);
+  }
+});
+
+if (typeof window.addEventListener === "function") window.addEventListener("resize", () => {
+  updateBodyScrollLock();
+  if (isLessonPopoverOpen()) {
+    clampLessonPopover();
   }
 });
 
@@ -704,7 +841,7 @@ function renderTyping(ws, list) {
   `;
   setTimeout(() => {
     const inp = document.getElementById("typingInput");
-    if (inp && !syncModalOpen) inp.focus();
+    if (inp && !syncModalOpen && !isLessonPopoverOpen()) inp.focus();
   }, 30);
 }
 
@@ -1155,7 +1292,7 @@ function renderListen(ws, list) {
   if (listenSubMode === "dictation" && !listenFeedback) {
     setTimeout(() => {
       const inp = document.getElementById("listenDictationInput");
-      if (inp && !syncModalOpen) inp.focus();
+      if (inp && !syncModalOpen && !isLessonPopoverOpen()) inp.focus();
     }, 40);
   }
 }
@@ -1561,8 +1698,14 @@ function resetAllProgress() {
 
 // Keyboard shortcuts for Flashcard mode & Modal Escape
 document.addEventListener("keydown", e => {
+  if (isLessonPopoverOpen()) {
+    if (e.key === "Escape") closeLessonPopover(true);
+    else if (e.key === "Tab") trapDialogFocus(e, document.getElementById("lessonPopover"));
+    return;
+  }
   if (syncModalOpen) {
-    if (e.key === "Escape") closeSyncModal();
+    if (e.key === "Escape") closeSyncModal(true);
+    else if (e.key === "Tab") trapDialogFocus(e, document.getElementById("syncModalBackdrop"));
     return;
   }
   if (currentMode !== "flashcard") return;
