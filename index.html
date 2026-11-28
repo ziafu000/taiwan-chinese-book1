@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="description" content="Ứng dụng học 798 từ vựng Tiếng Trung Phồn thể — Giáo trình 時代華語 1 với 7 chế độ luyện tập và đồng bộ đa thiết bị." />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="時代華語 1" />
+  <title>Học Từ Vựng Tiếng Trung Phồn Thể — 時代華語 1</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<header>
+  <div class="container">
+    <div class="header-top">
+      <div class="header-title">
+        <h1>🇹🇼 Luyện Từ Vựng Tiếng Trung Phồn Thể — Quyển 1 Full</h1>
+        <p>Giáo trình 時代華語 1 (中文基礎 + 第一課 → 第十六課) • Tự động lưu &amp; đồng bộ tiến độ</p>
+      </div>
+      <div class="header-actions">
+        <button id="syncStatusBadge" class="sync-pill disconnected" type="button" onclick="openSyncModal()" title="Trạng thái đồng bộ đám mây — bấm để cài đặt">
+          🔒 Chưa kết nối Sync
+        </button>
+        <button id="syncNowBtn" class="btn btn-sm" type="button" onclick="triggerManualSync()" title="Đồng bộ ngay với Google Sheets">
+          🔄 Đồng bộ ngay
+        </button>
+        <button class="btn btn-sm" type="button" onclick="openSyncModal()" title="Cài đặt mã PIN và URL đồng bộ">
+          ⚙️ Cài đặt Sync
+        </button>
+        <button class="btn btn-sm" type="button" onclick="exportProgressJSON()" title="Tải file JSON sao lưu tiến độ">
+          💾 Xuất sao lưu
+        </button>
+        <label class="btn btn-sm" style="cursor:pointer;" title="Nạp lại file JSON đã lưu">
+          📂 Nhập sao lưu
+          <input id="importJsonInput" type="file" accept=".json" style="display:none;" onchange="importProgressJSON(event)" />
+        </label>
+      </div>
+    </div>
+
+    <div class="progress-box">
+      <div class="progress-stats">
+        <div><strong id="masteryPct">0%</strong> đã thuộc lòng (<span id="greenCount">0</span>/<span id="totalCount">0</span> từ)</div>
+        <div class="stat-badges">
+          <span class="stat-badge stat-green" id="badgeGreen">🟢 Xanh: 0</span>
+          <span class="stat-badge stat-red" id="badgeRed">🔴 Đỏ: 0</span>
+          <span class="stat-badge stat-white" id="badgeWhite">⚪ Trắng: 0</span>
+        </div>
+      </div>
+      <div class="bar-track">
+        <div class="bar-green" id="barGreen" style="width:0%"></div>
+        <div class="bar-red" id="barRed" style="width:0%"></div>
+        <div class="bar-white" id="barWhite" style="width:0%"></div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div class="container">
+  <!-- Controls -->
+  <div class="controls-panel">
+    <div class="filter-row">
+      <div class="pill-group" id="statusFilterGroup">
+        <button class="filter-pill active" type="button" data-filter="need" onclick="setStatusFilter('need')">🎯 Cần học (Đỏ + Trắng)</button>
+        <button class="filter-pill" type="button" data-filter="red" onclick="setStatusFilter('red')">🔴 Chỉ từ Đỏ</button>
+        <button class="filter-pill" type="button" data-filter="white" onclick="setStatusFilter('white')">⚪ Chỉ từ Trắng</button>
+        <button class="filter-pill" type="button" data-filter="green" onclick="setStatusFilter('green')">🟢 Đã thuộc (Xanh)</button>
+        <button class="filter-pill" type="button" data-filter="all" onclick="setStatusFilter('all')">📚 Tất cả từ</button>
+      </div>
+
+      <div class="right-controls">
+        <!-- Global Pinyin Toggle -->
+        <button id="globalPinyinBtn" type="button" class="pinyin-toggle on" onclick="toggleGlobalPinyin()" title="Bật/tắt hiển thị Pinyin ở các chế độ học">
+          <span class="toggle-dot"></span>
+          <span id="globalPinyinLabel">🔤 Pinyin: BẬT</span>
+        </button>
+
+        <!-- Multi-select Lesson Picker -->
+        <div class="lesson-picker-wrap" id="lessonPickerWrap">
+          <button class="lesson-picker-btn" type="button" onclick="toggleLessonPopover(event)">
+            <span id="lessonPickerSummary">📖 Chọn bài học (17/17 bài)</span>
+            <span>▾</span>
+          </button>
+          <div class="lesson-popover" id="lessonPopover" onclick="event.stopPropagation()">
+            <div class="lesson-pop-actions">
+              <button class="btn btn-sm btn-primary" type="button" onclick="selectAllLessons()">✅ Chọn tất cả</button>
+              <button class="btn btn-sm" type="button" onclick="clearAllLessons()">⬜ Bỏ chọn</button>
+              <button class="btn btn-sm btn-green" type="button" onclick="selectLessonsWithUnlearned()">🎯 Bài còn từ Đỏ/Trắng</button>
+            </div>
+            <div class="lesson-list-scroll" id="lessonChecklistContainer"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 7 Exercise Mode Tabs -->
+    <div class="mode-tabs">
+      <button class="mode-btn active" type="button" data-mode="flashcard" onclick="switchMode('flashcard')">1. 🃏 Flashcard</button>
+      <button class="mode-btn" type="button" data-mode="typing" onclick="switchMode('typing')">2. ⌨️ Gõ chữ Hán</button>
+      <button class="mode-btn" type="button" data-mode="quiz" onclick="switchMode('quiz')">3. ⚡ Trắc nghiệm</button>
+      <button class="mode-btn" type="button" data-mode="match" onclick="switchMode('match')">4. 🔗 Nối thẻ</button>
+      <button class="mode-btn" type="button" data-mode="listen" onclick="switchMode('listen')">5. 🎧 Luyện nghe</button>
+      <button class="mode-btn" type="button" data-mode="compound" onclick="switchMode('compound')">6. 🧩 Ghép Từ Đa Âm Tiết</button>
+      <button class="mode-btn" type="button" data-mode="table" onclick="switchMode('table')">7. 📋 Bảng từ</button>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <main class="workspace" id="workspace"></main>
+</div>
+
+<!-- Sync Settings Modal -->
+<div id="syncModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="syncModalTitle" onclick="onSyncBackdropClick(event)">
+  <div class="modal-dialog" onclick="event.stopPropagation()">
+    <div class="modal-header">
+      <h2 id="syncModalTitle">⚙️ Cài đặt Đồng bộ Đám mây</h2>
+      <button class="modal-close-btn" type="button" onclick="closeSyncModal()" aria-label="Đóng">✕</button>
+    </div>
+    <form class="modal-body" onsubmit="saveSyncSettings(event)">
+      <div class="sync-modal-status" id="syncModalStatusText">Chưa kết nối đồng bộ.</div>
+
+      <div class="form-group">
+        <label class="form-label" for="syncPinInput">Mã PIN đồng bộ (SYNC_PIN)</label>
+        <div class="input-row">
+          <input id="syncPinInput" class="form-input" type="password" placeholder="Nhập mã PIN bí mật của bạn..." autocomplete="off" />
+          <button id="togglePinVisBtn" class="btn btn-sm" type="button" onclick="toggleSyncPinVisibility()">👁️ Hiện</button>
+        </div>
+        <div class="form-hint">Mã PIN chỉ lưu cục bộ trong trình duyệt này. Có thể kết nối nhanh bằng đường dẫn <code>?pin=...</code>.</div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="syncUrlInput">Apps Script Web App URL</label>
+        <input id="syncUrlInput" class="form-input" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" />
+        <div class="form-hint">URL triển khai Google Apps Script nối tới Google Sheets của bạn.</div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-red" type="button" onclick="disconnectSync()">🔌 Ngắt kết nối</button>
+        <div class="modal-footer-right">
+          <button class="btn" type="button" onclick="closeSyncModal()">Hủy</button>
+          <button class="btn btn-primary" type="submit">☁️ Lưu &amp; Đồng bộ</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="data/vocab.js"></script>
+<script src="js/sync.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

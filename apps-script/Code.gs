@@ -1,0 +1,410 @@
+/**
+ * 時代華語 1 — Cloud Sync Backend (Google Apps Script)
+ *
+ * Security:
+ * - Set Script Property `SYNC_PIN` in Project Settings -> Script Properties.
+ * - Never hardcode secrets in this file.
+ *
+ * Sheet Safety Contract:
+ * - ONLY reads/writes exact tabs `sync_progress` and `sync_meta`.
+ * - NEVER touches, modifies, renames, clears, or deletes `Sheet1` or `tổng hợp`.
+ */
+
+const SPREADSHEET_ID = '1SfqEYyOOkPfxHsD3fYb5qnNR-Da7D5wPFJ3t-fqnzcg';
+const SYNC_PROGRESS_SHEET = 'sync_progress';
+const SYNC_META_SHEET = 'sync_meta';
+const PROGRESS_HEADERS = ['id', 'trad', 'simp', 'pinyin', 'meaning', 'lesson', 'status', 'updated_at'];
+const META_HEADERS = ['key', 'value'];
+const VALID_STATUSES = { green: true, red: true, white: true };
+
+/**
+ * Parameterless helper you can run from the Apps Script Editor
+ * to create/verify `sync_progress` and `sync_meta` without touching other tabs.
+ */
+function setupSyncSheets() {
+  const ss = getSpreadsheet_();
+  const { progressSheet, metaSheet } = ensureSyncSheets_(ss);
+  return {
+    ok: true,
+    progressSheet: progressSheet.getName(),
+    metaSheet: metaSheet.getName(),
+    allSheets: ss.getSheets().map(function (s) { return s.getName(); })
+  };
+}
+
+/**
+ * GET ?action=pull&token=<SYNC_PIN>
+ */
+function doGet(e) {
+  try {
+    const params = (e && e.parameter) ? e.parameter : {};
+    if (!isAuthorized_(params.token)) {
+      return jsonResponse_({ ok: false, error: 'UNAUTHORIZED' });
+    }
+
+    const action = params.action || 'pull';
+    if (action !== 'pull') {
+      return jsonResponse_({ ok: false, error: 'INVALID_ACTION' });
+    }
+
+    const ss = getSpreadsheet_();
+    const { progressSheet, metaSheet } = ensureSyncSheets_(ss);
+
+    const progressData = readProgressMap_(progressSheet);
+    const meta = readMeta_(metaSheet);
+
+    return jsonResponse_({
+      ok: true,
+      revision: meta.revision,
+      updatedAt: meta.updatedAt,
+      prefs: meta.prefs,
+      progress: progressData.progress,
+      counts: progressData.counts
+    });
+  } catch (err) {
+    return jsonResponse_({
+      ok: false,
+      error: 'SERVER_ERROR',
+      message: String(err && err.message ? err.message : err)
+    });
+  }
+}
+
+/**
+ * POST text/plain;charset=utf-8 JSON body:
+ * - { action: 'patch', token, changes: { "12": "green", ... }, prefs?: {...} }
+ * - { action: 'replaceAll', token, progress: { "1": "green", ... }, prefs?: {...} }
+ * - { action: 'seedInitial', token, rows: [{id, trad, simp, pinyin, meaning, lesson, status}], prefs?: {...} }
+ */
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  let lockAcquired = false;
+  try {
+    lock.waitLock(10000);
+    lockAcquired = true;
+
+    const rawBody = (e && e.postData && typeof e.postData.contents === 'string') ? e.postData.contents : '';
+    let payload;
+    try {
+      payload = JSON.parse(rawBody || '{}');
+    } catch (parseErr) {
+      return jsonResponse_({ ok: false, error: 'INVALID_JSON' });
+    }
+
+    if (!payload || typeof payload !== 'object' || !isAuthorized_(payload.token)) {
+      return jsonResponse_({ ok: false, error: 'UNAUTHORIZED' });
+    }
+
+    const action = payload.action;
+    const ss = getSpreadsheet_();
+    const { progressSheet, metaSheet } = ensureSyncSheets_(ss);
+
+    if (action === 'patch') {
+      return jsonResponse_(handlePatch_(progressSheet, metaSheet, payload));
+    }
+    if (action === 'replaceAll') {
+      return jsonResponse_(handleReplaceAll_(progressSheet, metaSheet, payload));
+    }
+    if (action === 'seedInitial') {
+      return jsonResponse_(handleSeedInitial_(ss, progressSheet, metaSheet, payload));
+    }
+
+    return jsonResponse_({ ok: false, error: 'INVALID_ACTION' });
+  } catch (err) {
+    return jsonResponse_({
+      ok: false,
+      error: 'SERVER_ERROR',
+      message: String(err && err.message ? err.message : err)
+    });
+  } finally {
+    if (lockAcquired) {
+      lock.releaseLock();
+    }
+  }
+}
+
+function getSpreadsheet_() {
+  const active = SpreadsheetApp.getActiveSpreadsheet();
+  if (active) return active;
+  return SpreadsheetApp.openById(SPREADSHEET_ID);
+}
+
+function isAuthorized_(token) {
+  const expected = PropertiesService.getScriptProperties().getProperty('SYNC_PIN');
+  if (!expected || typeof expected !== 'string' || !expected.trim()) {
+    return false;
+  }
+  if (typeof token !== 'string' || !token) {
+    return false;
+  }
+  const a = expected.trim();
+  const b = token.trim();
+  if (a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function jsonResponse_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function ensureSyncSheets_(ss) {
+  let progressSheet = ss.getSheetByName(SYNC_PROGRESS_SHEET);
+  if (!progressSheet) {
+    progressSheet = ss.insertSheet(SYNC_PROGRESS_SHEET);
+    progressSheet.getRange(1, 1, 1, PROGRESS_HEADERS.length).setValues([PROGRESS_HEADERS]);
+    applyProgressFormatting_(progressSheet);
+  }
+
+  let metaSheet = ss.getSheetByName(SYNC_META_SHEET);
+  if (!metaSheet) {
+    metaSheet = ss.insertSheet(SYNC_META_SHEET);
+    const nowIso = new Date().toISOString();
+    metaSheet.getRange(1, 1, 4, 2).setValues([
+      META_HEADERS,
+      ['revision', '0'],
+      ['updatedAt', nowIso],
+      ['prefs_json', '{}']
+    ]);
+    metaSheet.setFrozenRows(1);
+    metaSheet.getRange(1, 1, 1, 2).setFontWeight('bold');
+  }
+
+  return { progressSheet: progressSheet, metaSheet: metaSheet };
+}
+
+function applyProgressFormatting_(progressSheet) {
+  progressSheet.setFrozenRows(1);
+  progressSheet.getRange(1, 1, 1, PROGRESS_HEADERS.length).setFontWeight('bold');
+
+  const statusRange = progressSheet.getRange('G2:G1000');
+  const rules = [
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('green')
+      .setBackground('#dcfce7')
+      .setFontColor('#15803d')
+      .setRanges([statusRange])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('red')
+      .setBackground('#fee2e2')
+      .setFontColor('#b91c1c')
+      .setRanges([statusRange])
+      .build(),
+    SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('white')
+      .setBackground('#f1f5f9')
+      .setFontColor('#334155')
+      .setRanges([statusRange])
+      .build()
+  ];
+  progressSheet.setConditionalFormatRules(rules);
+}
+
+function readProgressMap_(progressSheet) {
+  const lastRow = progressSheet.getLastRow();
+  const progress = {};
+  const counts = { green: 0, red: 0, white: 0 };
+
+  if (lastRow <= 1) {
+    return { progress: progress, counts: counts };
+  }
+
+  // Single batch read of all rows
+  const values = progressSheet.getRange(2, 1, lastRow - 1, PROGRESS_HEADERS.length).getValues();
+  for (let i = 0; i < values.length; i++) {
+    const id = String(values[i][0]).trim();
+    const st = String(values[i][6]).trim();
+    if (id && VALID_STATUSES[st]) {
+      progress[id] = st;
+      counts[st]++;
+    }
+  }
+
+  return { progress: progress, counts: counts };
+}
+
+function readMeta_(metaSheet) {
+  const lastRow = metaSheet.getLastRow();
+  const map = {};
+  if (lastRow > 1) {
+    const values = metaSheet.getRange(2, 1, lastRow - 1, 2).getValues();
+    for (let i = 0; i < values.length; i++) {
+      const k = String(values[i][0]).trim();
+      if (k) map[k] = values[i][1];
+    }
+  }
+
+  const revision = parseInt(map.revision, 10);
+  let prefs = {};
+  if (map.prefs_json && typeof map.prefs_json === 'string') {
+    try {
+      const parsed = JSON.parse(map.prefs_json);
+      if (parsed && typeof parsed === 'object') prefs = parsed;
+    } catch (e) {
+      prefs = {};
+    }
+  }
+
+  return {
+    revision: isNaN(revision) ? 0 : revision,
+    updatedAt: map.updatedAt ? String(map.updatedAt) : null,
+    prefs: prefs
+  };
+}
+
+function writeMeta_(metaSheet, revision, updatedAt, prefsObj) {
+  const rows = [
+    META_HEADERS,
+    ['revision', String(revision)],
+    ['updatedAt', String(updatedAt)],
+    ['prefs_json', JSON.stringify(prefsObj || {})]
+  ];
+  metaSheet.getRange(1, 1, rows.length, 2).setValues(rows);
+  metaSheet.setFrozenRows(1);
+}
+
+function handlePatch_(progressSheet, metaSheet, payload) {
+  const changes = (payload.changes && typeof payload.changes === 'object') ? payload.changes : {};
+  const hasPrefs = Boolean(payload.prefs && typeof payload.prefs === 'object');
+  const nowIso = new Date().toISOString();
+  const lastRow = progressSheet.getLastRow();
+  let updatedCount = 0;
+
+  if (lastRow > 1 && Object.keys(changes).length > 0) {
+    const rowCount = lastRow - 1;
+    // Read all data once, mutate columns G & H in memory, write back in ONE batch setValues()
+    const rows = progressSheet.getRange(2, 1, rowCount, PROGRESS_HEADERS.length).getValues();
+    const statusAndTime = new Array(rowCount);
+
+    for (let i = 0; i < rowCount; i++) {
+      const id = String(rows[i][0]).trim();
+      const curStatus = rows[i][6];
+      const curTime = rows[i][7];
+      const nextStatus = changes[id];
+      if (nextStatus && VALID_STATUSES[nextStatus]) {
+        statusAndTime[i] = [nextStatus, nowIso];
+        updatedCount++;
+      } else {
+        statusAndTime[i] = [curStatus, curTime];
+      }
+    }
+
+    if (updatedCount > 0) {
+      progressSheet.getRange(2, 7, rowCount, 2).setValues(statusAndTime);
+    }
+  }
+
+  const meta = readMeta_(metaSheet);
+  const nextRevision = (updatedCount > 0 || hasPrefs) ? (meta.revision + 1) : meta.revision;
+  const nextPrefs = hasPrefs ? payload.prefs : meta.prefs;
+  const nextUpdatedAt = (updatedCount > 0 || hasPrefs) ? nowIso : (meta.updatedAt || nowIso);
+
+  if (updatedCount > 0 || hasPrefs) {
+    writeMeta_(metaSheet, nextRevision, nextUpdatedAt, nextPrefs);
+  }
+
+  return {
+    ok: true,
+    revision: nextRevision,
+    updatedAt: nextUpdatedAt,
+    updatedCount: updatedCount
+  };
+}
+
+function handleReplaceAll_(progressSheet, metaSheet, payload) {
+  const incoming = (payload.progress && typeof payload.progress === 'object') ? payload.progress : {};
+  const hasPrefs = Boolean(payload.prefs && typeof payload.prefs === 'object');
+  const nowIso = new Date().toISOString();
+  const lastRow = progressSheet.getLastRow();
+  const counts = { green: 0, red: 0, white: 0 };
+
+  if (lastRow > 1) {
+    const rowCount = lastRow - 1;
+    const rows = progressSheet.getRange(2, 1, rowCount, PROGRESS_HEADERS.length).getValues();
+    const statusAndTime = new Array(rowCount);
+
+    for (let i = 0; i < rowCount; i++) {
+      const id = String(rows[i][0]).trim();
+      const candidate = incoming[id];
+      const existing = String(rows[i][6]).trim();
+      const finalStatus = VALID_STATUSES[candidate]
+        ? candidate
+        : (VALID_STATUSES[existing] ? existing : 'white');
+      statusAndTime[i] = [finalStatus, nowIso];
+      counts[finalStatus]++;
+    }
+
+    progressSheet.getRange(2, 7, rowCount, 2).setValues(statusAndTime);
+  }
+
+  const meta = readMeta_(metaSheet);
+  const nextRevision = meta.revision + 1;
+  const nextPrefs = hasPrefs ? payload.prefs : meta.prefs;
+  writeMeta_(metaSheet, nextRevision, nowIso, nextPrefs);
+
+  return {
+    ok: true,
+    revision: nextRevision,
+    updatedAt: nowIso,
+    counts: counts
+  };
+}
+
+function handleSeedInitial_(ss, progressSheet, metaSheet, payload) {
+  if (!Array.isArray(payload.rows) || payload.rows.length === 0) {
+    return { ok: false, error: 'INVALID_ROWS' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const counts = { green: 0, red: 0, white: 0 };
+  const matrix = [PROGRESS_HEADERS];
+
+  for (let i = 0; i < payload.rows.length; i++) {
+    const r = payload.rows[i] || {};
+    const st = VALID_STATUSES[r.status] ? r.status : 'white';
+    counts[st]++;
+    matrix.push([
+      r.id,
+      String(r.trad || ''),
+      String(r.simp || ''),
+      String(r.pinyin || ''),
+      String(r.meaning || ''),
+      String(r.lesson || ''),
+      st,
+      nowIso
+    ]);
+  }
+
+  const existingLastRow = progressSheet.getLastRow();
+  progressSheet.getRange(1, 1, matrix.length, PROGRESS_HEADERS.length).setValues(matrix);
+  if (existingLastRow > matrix.length) {
+    progressSheet.getRange(matrix.length + 1, 1, existingLastRow - matrix.length, PROGRESS_HEADERS.length).clearContent();
+  }
+  applyProgressFormatting_(progressSheet);
+
+  const meta = readMeta_(metaSheet);
+  const nextRevision = Math.max(1, meta.revision + 1);
+  const nextPrefs = (payload.prefs && typeof payload.prefs === 'object') ? payload.prefs : meta.prefs;
+  writeMeta_(metaSheet, nextRevision, nowIso, nextPrefs);
+
+  const untouchedSheets = ss.getSheets()
+    .map(function (s) { return s.getName(); })
+    .filter(function (name) { return name !== SYNC_PROGRESS_SHEET && name !== SYNC_META_SHEET; });
+
+  return {
+    ok: true,
+    revision: nextRevision,
+    updatedAt: nowIso,
+    rowCount: payload.rows.length,
+    counts: counts,
+    untouchedSheets: untouchedSheets
+  };
+}
